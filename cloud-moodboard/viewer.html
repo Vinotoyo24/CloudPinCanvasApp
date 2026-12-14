@@ -862,6 +862,16 @@
   });
 
   // ---- pan (drag background) + pinch-to-zoom (touch) ----
+  // Tracked in the CAPTURE phase on #viewport, for every pointer
+  // regardless of what it lands on. Previously this only registered a
+  // pointer that started on empty background (viewport/world/grid), so
+  // a pinch that happened to start with a finger over a pin (easy once a
+  // pin is big enough to cover most of the screen) was invisible here —
+  // each finger went to the card's own single-finger drag logic instead
+  // of being recognized as a two-finger zoom gesture, and you'd have to
+  // start the pinch off the pin entirely. Capture phase also means this
+  // runs before a card's own pointerdown handler, so it sees the finger
+  // even though that handler calls stopPropagation().
   const viewportPointers = new Map();
   let isPanning = false;
   let panPointerId = null;
@@ -874,34 +884,50 @@
   let pinchStartMid = { x: 0, y: 0 };
   let pinchStartOrigin = { x: 0, y: 0 };
 
+  // A card drag or a handle resize registers itself here while active, so
+  // a second finger landing anywhere can cancel it and hand off to pinch
+  // instead of both fingers fighting over the same card.
+  let activeGesture = null; // { pointerId, cancel() }
+
   function pointerDistance(p1, p2) { return Math.hypot(p1.x - p2.x, p1.y - p2.y); }
   function pointerMidpoint(p1, p2) { return { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 }; }
 
+  function startPinch() {
+    if (activeGesture) {
+      activeGesture.cancel();
+      activeGesture = null;
+    }
+    isPanning = false;
+    viewport.classList.remove('panning');
+    isPinching = true;
+    const pts = Array.from(viewportPointers.values());
+    const rect = viewport.getBoundingClientRect();
+    pinchStartDist = pointerDistance(pts[0], pts[1]);
+    pinchStartScale = transform.scale;
+    const mid = pointerMidpoint(pts[0], pts[1]);
+    pinchStartMid = { x: mid.x - rect.left, y: mid.y - rect.top };
+    pinchStartOrigin = { x: transform.x, y: transform.y };
+  }
+
   viewport.addEventListener('pointerdown', (e) => {
-    if (e.target !== viewport && e.target !== world && e.target !== grid) return;
     viewport.setPointerCapture(e.pointerId);
     viewportPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (viewportPointers.size === 1) {
-      selectCard(null);
-      isPanning = true;
-      panPointerId = e.pointerId;
-      viewport.classList.add('panning');
-      panStart = { x: e.clientX, y: e.clientY };
-      originStart = { x: transform.x, y: transform.y };
+      // only empty background starts a pan — a finger on a pin is the
+      // card's own drag to handle, unless a second finger joins it below
+      if (e.target === viewport || e.target === world || e.target === grid) {
+        selectCard(null);
+        isPanning = true;
+        panPointerId = e.pointerId;
+        viewport.classList.add('panning');
+        panStart = { x: e.clientX, y: e.clientY };
+        originStart = { x: transform.x, y: transform.y };
+      }
     } else if (viewportPointers.size === 2) {
-      isPanning = false;
-      viewport.classList.remove('panning');
-      isPinching = true;
-      const pts = Array.from(viewportPointers.values());
-      const rect = viewport.getBoundingClientRect();
-      pinchStartDist = pointerDistance(pts[0], pts[1]);
-      pinchStartScale = transform.scale;
-      const mid = pointerMidpoint(pts[0], pts[1]);
-      pinchStartMid = { x: mid.x - rect.left, y: mid.y - rect.top };
-      pinchStartOrigin = { x: transform.x, y: transform.y };
+      startPinch();
     }
-  });
+  }, { capture: true });
 
   viewport.addEventListener('pointermove', (e) => {
     if (!viewportPointers.has(e.pointerId)) return;
@@ -930,7 +956,7 @@
       transform.y = originStart.y + (e.clientY - panStart.y);
       applyWorldTransform();
     }
-  });
+  }, { capture: true });
 
   function endViewportPointer(e) {
     if (!viewportPointers.has(e.pointerId)) return;
@@ -946,8 +972,8 @@
       saveTransform();
     }
   }
-  viewport.addEventListener('pointerup', endViewportPointer);
-  viewport.addEventListener('pointercancel', endViewportPointer);
+  viewport.addEventListener('pointerup', endViewportPointer, { capture: true });
+  viewport.addEventListener('pointercancel', endViewportPointer, { capture: true });
 
   // ---- drag an image in from elsewhere (e.g. Pinterest open in a Split
   // View window next to this one on iPad) straight onto the board ----
@@ -1064,10 +1090,10 @@
     let cardStart = { x: 0, y: 0 };
 
     el.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
       if (e.target.closest('.remove') || e.target.closest('a') || e.target.closest('.handle') || e.target.closest('.dropdownToggle')) return;
+      if (locked || isPinching) return;
+      e.stopPropagation();
       selectCard(id);
-      if (locked) return;
       dragging = true;
       moved = false;
       entry.locallyActive = true;
@@ -1076,6 +1102,15 @@
       el.setPointerCapture(e.pointerId);
       start = { x: e.clientX, y: e.clientY };
       cardStart = { x: entry.card.x, y: entry.card.y };
+      activeGesture = {
+        pointerId,
+        cancel() {
+          dragging = false;
+          el.classList.remove('dragging');
+          entry.locallyActive = false;
+          try { el.releasePointerCapture(pointerId); } catch { /* ignore */ }
+        }
+      };
     });
 
     el.addEventListener('pointermove', (e) => {
@@ -1094,6 +1129,7 @@
         dragging = false;
         el.classList.remove('dragging');
         entry.locallyActive = false;
+        if (activeGesture && activeGesture.pointerId === pointerId) activeGesture = null;
         if (moved) {
           updateDoc(pinRef(id), { x: entry.card.x, y: entry.card.y })
             .catch((err) => setStatus('Could not sync move: ' + err.message, true));
@@ -1112,14 +1148,22 @@
     let startBox = { x: 0, y: 0, width: 0, height: 0 };
 
     handleEl.addEventListener('pointerdown', (e) => {
+      if (locked || isPinching) return;
       e.stopPropagation();
-      if (locked) return;
       resizing = true;
       entry.locallyActive = true;
       pointerId = e.pointerId;
       handleEl.setPointerCapture(e.pointerId);
       start = { x: e.clientX, y: e.clientY };
       startBox = { x: entry.card.x, y: entry.card.y, width: entry.card.width, height: entry.card.height };
+      activeGesture = {
+        pointerId,
+        cancel() {
+          resizing = false;
+          entry.locallyActive = false;
+          try { handleEl.releasePointerCapture(pointerId); } catch { /* ignore */ }
+        }
+      };
     });
 
     handleEl.addEventListener('pointermove', (e) => {
@@ -1152,6 +1196,7 @@
       if (resizing && e.pointerId === pointerId) {
         resizing = false;
         entry.locallyActive = false;
+        if (activeGesture && activeGesture.pointerId === pointerId) activeGesture = null;
         updateDoc(pinRef(id), {
           x: entry.card.x, y: entry.card.y, width: entry.card.width, height: entry.card.height
         }).catch((err) => setStatus('Could not sync resize: ' + err.message, true));

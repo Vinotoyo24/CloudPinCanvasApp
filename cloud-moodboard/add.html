@@ -214,6 +214,31 @@
     window.history.replaceState({}, '', window.location.pathname);
   })();
 
+  // Real Pinterest pin data (title, description, full-size image) via a
+  // small proxy that holds the Lobstr API key server-side — see
+  // pinterest-proxy-worker/README.md in this folder to deploy it and
+  // fill in WORKER_URL below. Until you do, Pinterest links just fall
+  // back to the microlink preview like everything else.
+  const WORKER_URL = 'https://REPLACE-ME.workers.dev';
+  const APP_TOKEN = '7b0a32560990f9ea99ba1a402f6980966fc032d675b294bd';
+
+  function isPinterestLink(url) {
+    return /pinterest\.[a-z.]+\/pin\//i.test(url) || /pin\.it\//i.test(url);
+  }
+
+  async function fetchPinterestPreview(url) {
+    const res = await fetch(WORKER_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-App-Token': APP_TOKEN },
+      body: JSON.stringify({ pin: url })
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || `Pinterest lookup failed (${res.status})`);
+    }
+    return { title: body.title || url, image: body.image || '' };
+  }
+
   // NOTE: microlink's authenticated (pro.microlink.io + x-api-key) endpoint
   // is meant to be called from a backend, not directly from a browser page
   // like this one — their own docs warn against attaching the key in
@@ -310,7 +335,9 @@
       // always be fixed up later from the viewer.
       let preview;
       try {
-        preview = await fetchPreview(normalized);
+        preview = isPinterestLink(normalized)
+          ? await fetchPinterestPreview(normalized)
+          : await fetchPreview(normalized);
       } catch (previewErr) {
         console.warn('Preview fetch failed, offering fallback:', previewErr);
         const wantsFallback = confirm(
