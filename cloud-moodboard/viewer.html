@@ -90,9 +90,16 @@
     object-fit: cover;
     /* iOS treats a bare <img> as draggable/"callout-able" on its own,
        which hijacks the same touch gesture our pointer-based card drag
-       needs — this is the main reason pins couldn't be moved on iPad */
+       needs — this is the main reason pins couldn't be moved on iPad.
+       It also happens to be the standard deterrent against a long-press
+       "Save Image" sheet on iOS, and user-select below stops click-drag
+       highlighting. None of this is real protection — view-source,
+       devtools, or a screenshot route around all of it — it just stops
+       the casual right-click/long-press save. */
     -webkit-user-drag: none;
     -webkit-touch-callout: none;
+    user-select: none;
+    -webkit-user-select: none;
   }
   .card .imgwrap.broken {
     display: flex;
@@ -909,6 +916,7 @@
     const img = document.createElement('img');
     img.alt = card.title || '';
     img.draggable = false;
+    img.addEventListener('contextmenu', (e) => e.preventDefault()); // no "Save image as" on right-click
     // NOTE: deliberately no loading="lazy" here — cards live inside a
     // CSS-transformed (panned/scaled) container, and browsers can
     // mis-judge which lazily-loaded images are "in view" through a
