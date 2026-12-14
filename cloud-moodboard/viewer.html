@@ -414,7 +414,7 @@
     justify-content: space-between;
     gap: 8px;
   }
-  #blockedSection .unblockBtn {
+  .unblockBtn {
     background: transparent;
     border: 1px solid #5b6470;
     color: #cdd3da;
@@ -424,7 +424,7 @@
     cursor: pointer;
     flex-shrink: 0;
   }
-  #blockedSection .unblockBtn:hover { border-color: #4ade80; color: #8fd19e; }
+  .unblockBtn:hover { border-color: #4ade80; color: #8fd19e; }
 
   #multiPinningBadge {
     display: none;
@@ -445,6 +445,39 @@
     color: #9aa0ab;
     padding: 0 4px;
   }
+
+  .hidden { display: none !important; }
+
+  #adminArea {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  #adminToggle.pill { width: 100%; }
+  #adminForm {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+  }
+  #adminForm.open { display: flex; }
+  #adminForm input {
+    background: #1b1e26;
+    border: 1px solid #343945;
+    border-radius: 8px;
+    padding: 9px 10px;
+    color: #e6e8ec;
+    font-size: 13px;
+    width: 100%;
+  }
+  #adminSignedIn {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: #8fd19e;
+  }
+  #adminSignedIn.show { display: flex; }
 </style>
 </head>
 <body>
@@ -505,18 +538,40 @@
     <div id="blockedSection"></div>
     <div id="status"></div>
     <div id="usageLine"></div>
-    <button id="clearBtn" type="button">Clear board</button>
+    <button id="clearBtn" type="button" class="hidden">Clear board</button>
     <div id="helpText">Scroll or pinch to zoom · drag background to pan · tap a card to select, drag its corners to resize · drag an image in from another window to drop it on the board</div>
+
+    <div id="adminArea">
+      <button class="pill" id="adminToggle" type="button">
+        <span>admin sign in</span>
+        <span class="dot">🔑</span>
+      </button>
+      <div id="adminForm">
+        <input type="email" id="adminEmail" placeholder="Email" autocomplete="username" />
+        <input type="password" id="adminPassword" placeholder="Password" autocomplete="current-password" />
+        <button class="pill" id="adminSignInBtn" type="button">
+          <span>sign in</span>
+          <span class="dot">→</span>
+        </button>
+      </div>
+      <div id="adminSignedIn">
+        <span>🔑 signed in as admin</span>
+        <button id="adminSignOutBtn" type="button" class="unblockBtn">Sign out</button>
+      </div>
+    </div>
   </div>
 </div>
 
 <script type="module">
-  import { ready, db } from './firebase-config.js';
+  import { ready, db, auth } from './firebase-config.js';
   import { startPresence } from './presence.js';
   import { watchUsage } from './usage.js';
   import {
     collection, doc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, getDocs, writeBatch, serverTimestamp
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+  import {
+    onAuthStateChanged, signInWithEmailAndPassword, signInAnonymously, signOut
+  } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 
   const DEFAULT_WIDTH = 260;
   const DEFAULT_HEIGHT = 190;
@@ -542,6 +597,13 @@
   const presenceList = document.getElementById('presenceList');
   const multiPinningBadge = document.getElementById('multiPinningBadge');
   const blockedSection = document.getElementById('blockedSection');
+  const adminToggle = document.getElementById('adminToggle');
+  const adminForm = document.getElementById('adminForm');
+  const adminEmail = document.getElementById('adminEmail');
+  const adminPassword = document.getElementById('adminPassword');
+  const adminSignInBtn = document.getElementById('adminSignInBtn');
+  const adminSignedIn = document.getElementById('adminSignedIn');
+  const adminSignOutBtn = document.getElementById('adminSignOutBtn');
   const usageLine = document.getElementById('usageLine');
   const toolbarWrap = document.getElementById('toolbarWrap');
   const toolbarToggle = document.getElementById('toolbarToggle');
@@ -1416,13 +1478,66 @@
     presenceList.classList.toggle('open');
   });
 
-  // ---- blocking: anyone currently online can block another browser's
-  // anonymous identity by its uid. A blocked uid is denied by Firestore's
-  // own rules on its next read/write (not just hidden in this UI) — see
-  // the `blocked/{uid}` rule added alongside pins/presence/usage. This
-  // blocks a *browser*, not a person for certain: clearing site data or
-  // switching browsers gets a fresh, unblocked uid, the same way a
-  // presence nickname resets today. ----
+  // ---- admin: ordinary visitors are anonymous (no login, no concept of
+  // "who's the owner"), which is deliberate — but it also means Firestore
+  // has no way to tell "you" apart from any other visitor. Blocking
+  // people and wiping the whole board need someone Firestore CAN tell
+  // apart, so this adds one real, signed-in identity (email/password,
+  // created once by you in the Firebase console — there's no public
+  // sign-up form here, only sign-in) and gates those two actions on it,
+  // both in this UI and in the Firestore rules themselves. ----
+  let isAdmin = false;
+  let lastPeople = [];
+  let lastBlockedDocs = [];
+
+  function applyAdminUI(user) {
+    isAdmin = Boolean(user && user.providerData.some((p) => p.providerId === 'password'));
+    adminToggle.classList.toggle('hidden', isAdmin);
+    adminForm.classList.remove('open');
+    adminSignedIn.classList.toggle('show', isAdmin);
+    clearBtn.classList.toggle('hidden', !isAdmin);
+    renderPresence();
+    renderBlocked();
+  }
+
+  onAuthStateChanged(auth, applyAdminUI);
+
+  adminToggle.addEventListener('click', () => {
+    adminForm.classList.toggle('open');
+  });
+
+  adminSignInBtn.addEventListener('click', async () => {
+    const email = adminEmail.value.trim();
+    const password = adminPassword.value;
+    if (!email || !password) return;
+    adminSignInBtn.disabled = true;
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+      adminPassword.value = '';
+      setStatus('Signed in as admin.', 'ok');
+    } catch (err) {
+      setStatus(err.message || 'Sign-in failed.', 'error');
+    } finally {
+      adminSignInBtn.disabled = false;
+    }
+  });
+
+  adminSignOutBtn.addEventListener('click', async () => {
+    try {
+      await signOut(auth);
+      await signInAnonymously(auth); // drop back to an ordinary visitor, no reload needed
+      setStatus('Signed out of admin.', 'ok');
+    } catch (err) {
+      setStatus(err.message || 'Could not sign out.', 'error');
+    }
+  });
+
+  // ---- blocking: admin-only (see above). A blocked uid is denied by
+  // Firestore's own rules on its next read/write (not just hidden in
+  // this UI) — see the `blocked/{uid}` rule added alongside
+  // pins/presence/usage. This blocks a *browser*, not a person for
+  // certain: clearing site data or switching browsers gets a fresh,
+  // unblocked uid, the same way a presence nickname resets today. ----
   function blockUser(uid, nickname) {
     if (!confirm(`Block "${nickname}"? They'll be locked out of this board until you unblock them.`)) return;
     setDoc(doc(db, 'blocked', uid), { nickname, blockedAt: serverTimestamp() })
@@ -1434,7 +1549,8 @@
       .catch((err) => setStatus(err.message || 'Could not unblock that user.', 'error'));
   }
 
-  startPresence('viewer', (people) => {
+  function renderPresence() {
+    const people = lastPeople;
     presenceLabel.textContent = people.length === 1 ? '1 online' : `${people.length} online`;
     multiPinningBadge.classList.toggle('show', people.length > 1);
 
@@ -1452,7 +1568,7 @@
           : `${person.nickname}${person.page === 'add' ? ' — adding a pin' : ''}`;
         row.appendChild(label);
 
-        if (!person.isYou) {
+        if (!person.isYou && isAdmin) {
           const blockBtn = document.createElement('button');
           blockBtn.type = 'button';
           blockBtn.className = 'blockBtn';
@@ -1463,31 +1579,43 @@
 
         presenceList.appendChild(row);
       });
+  }
+
+  startPresence('viewer', (people) => {
+    lastPeople = people;
+    renderPresence();
   });
 
-  onSnapshot(collection(db, 'blocked'), (snap) => {
+  function renderBlocked() {
     blockedSection.innerHTML = '';
-    let count = 0;
-    snap.forEach((docSnap) => {
-      count += 1;
-      const data = docSnap.data();
+    lastBlockedDocs.forEach(({ id, nickname }) => {
       const row = document.createElement('div');
       row.className = 'row';
 
       const label = document.createElement('span');
-      label.textContent = `🚫 ${data.nickname || 'Someone'}`;
+      label.textContent = `🚫 ${nickname || 'Someone'}`;
       row.appendChild(label);
 
-      const unblockBtn = document.createElement('button');
-      unblockBtn.type = 'button';
-      unblockBtn.className = 'unblockBtn';
-      unblockBtn.textContent = 'Unblock';
-      unblockBtn.addEventListener('click', () => unblockUser(docSnap.id));
-      row.appendChild(unblockBtn);
+      if (isAdmin) {
+        const unblockBtn = document.createElement('button');
+        unblockBtn.type = 'button';
+        unblockBtn.className = 'unblockBtn';
+        unblockBtn.textContent = 'Unblock';
+        unblockBtn.addEventListener('click', () => unblockUser(id));
+        row.appendChild(unblockBtn);
+      }
 
       blockedSection.appendChild(row);
     });
-    blockedSection.classList.toggle('show', count > 0);
+    blockedSection.classList.toggle('show', lastBlockedDocs.length > 0);
+  }
+
+  onSnapshot(collection(db, 'blocked'), (snap) => {
+    lastBlockedDocs = [];
+    snap.forEach((docSnap) => {
+      lastBlockedDocs.push({ id: docSnap.id, nickname: docSnap.data().nickname });
+    });
+    renderBlocked();
   }, () => { /* non-fatal — blocked list is a nice-to-have display */ });
 
   watchUsage(({ lobstrCredits, socialfetchCredits }) => {
