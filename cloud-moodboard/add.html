@@ -10,6 +10,7 @@
 <link rel="apple-touch-icon" href="./icons/icon-192.png" />
 <style>
   * { box-sizing: border-box; }
+  body.gatecheck { visibility: hidden; }
   html, body {
     margin: 0;
     min-height: 100%;
@@ -183,7 +184,7 @@
   }
 </style>
 </head>
-<body>
+<body class="gatecheck">
 
 <h1>Add to Mood Board</h1>
 <p class="hint">Paste a Pinterest pin link (or any link). It's pushed straight to the shared board — open the viewer on your other device and it'll already be there.</p>
@@ -215,12 +216,30 @@
 <div id="usageLine"></div>
 
 <script type="module">
-  import { ready, db } from './firebase-config.js';
+  import { ready, db, auth } from './firebase-config.js';
   import { startPresence } from './presence.js';
   import { trackCredit, watchUsage } from './usage.js';
   import {
     collection, addDoc, serverTimestamp, query, orderBy, limit, onSnapshot
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+
+  // ---- admin-only page: adding pins (single link, gallery, or a whole
+  // board) is now an admin action, not something any visitor with this
+  // public GitHub Pages URL can do. A non-admin landing here — whether
+  // by clicking "add a pin" or by opening this exact URL directly — is
+  // sent straight to the viewer instead, before the page ever becomes
+  // visible. This is a UX redirect, not the real security boundary: the
+  // actual enforcement is the Firestore rule (`allow create: if
+  // isAdmin()` on pins), which denies the underlying writes regardless
+  // of whether someone reaches this redirect at all (e.g. with
+  // JavaScript disabled, or by calling Firestore directly).
+  await ready;
+  const isAdmin = Boolean(auth.currentUser && auth.currentUser.providerData.some((p) => p.providerId === 'password'));
+  if (!isAdmin) {
+    window.location.replace('./viewer.html');
+  } else {
+    document.body.classList.remove('gatecheck');
+  }
 
   const form = document.getElementById('addForm');
   const input = document.getElementById('urlInput');

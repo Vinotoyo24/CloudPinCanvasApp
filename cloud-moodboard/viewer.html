@@ -1498,6 +1498,21 @@
     clearBtn.classList.toggle('hidden', !isAdmin);
     renderPresence();
     renderBlocked();
+
+    // Everyone but admin is view-only: can pan/zoom/look, can't move,
+    // resize, remove, or sort pins. Forced permanently (not a toggle they
+    // can flip back) for as long as they're not admin — same `locked`
+    // state the existing viewer-mode lock already uses, so this reuses
+    // its CSS and its "no pin can be selected" behavior rather than
+    // being a separate mode. The real enforcement is the Firestore rule
+    // (pins: `allow create, update, delete: if isAdmin()`), which denies
+    // the writes regardless of what this UI shows or hides.
+    lockBtn.classList.toggle('hidden', !isAdmin);
+    sortBtn.classList.toggle('hidden', !isAdmin);
+    if (!isAdmin) {
+      locked = true;
+      applyLocked();
+    }
   }
 
   onAuthStateChanged(auth, applyAdminUI);
