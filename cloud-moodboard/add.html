@@ -576,6 +576,7 @@
           setBoardStatus(`Imported ${imported} pin${imported === 1 ? '' : 's'}…`);
         }
 
+        if (pins.length === 0) break; // an empty page means a dead end — don't pay for more
         cursor = page.nextCursor;
         if (!page.hasMore || !cursor) break;
       } while (pages < MAX_BOARD_PAGES);
