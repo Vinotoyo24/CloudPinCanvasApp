@@ -1,0 +1,38 @@
+<svg width="30" height="30" viewBox="-1 3 30 30" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g opacity="0.94">
+<path d="M1 18C1 10.8203 6.8203 5 14 5V5C21.1797 5 27 10.8203 27 18V18C27 25.1797 21.1797 31 14 31V31C6.8203 31 1 25.1797 1 18V18Z" fill="white"/>
+</g>
+<g style="mix-blend-mode:plus-darker">
+<path d="M1 18C1 10.8203 6.8203 5 14 5V5C21.1797 5 27 10.8203 27 18V18C27 25.1797 21.1797 31 14 31V31C6.8203 31 1 25.1797 1 18V18Z" fill="#FEBC2F"/>
+</g>
+<g filter="url(#filter0_iii_10_1555)">
+</g>
+<path d="M9.65039 18.9258C9.29297 18.9258 8.99414 18.6328 8.99414 18.2695C8.99414 17.9121 9.29297 17.6133 9.65039 17.6133H13.2422V14.0215C13.2422 13.6641 13.541 13.3652 13.8984 13.3652C14.2559 13.3652 14.5547 13.6641 14.5547 14.0215V17.6133H18.1465C18.5039 17.6133 18.8027 17.9121 18.8027 18.2695C18.8027 18.6328 18.5039 18.9258 18.1465 18.9258H14.5547V22.5176C14.5547 22.875 14.2559 23.1738 13.8984 23.1738C13.541 23.1738 13.2422 22.875 13.2422 22.5176V18.9258H9.65039Z" fill="#3C3C43" fill-opacity="0.6"/>
+<defs>
+<filter id="filter0_iii_10_1555" x="1.5" y="5.5" width="25" height="25" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feMorphology radius="40" operator="dilate" in="SourceAlpha" result="effect1_innerShadow_10_1555"/>
+<feOffset dy="40"/>
+<feGaussianBlur stdDeviation="15"/>
+<feComposite in2="hardAlpha" operator="arithmetic" k2="-1" k3="1"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0.901961 0 0 0 0 0.901961 0 0 0 0 0.901961 0 0 0 1 0"/>
+<feBlend mode="plus-darker" in2="shape" result="effect1_innerShadow_10_1555"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feMorphology radius="40" operator="dilate" in="SourceAlpha" result="effect2_innerShadow_10_1555"/>
+<feOffset dy="-40"/>
+<feGaussianBlur stdDeviation="5"/>
+<feComposite in2="hardAlpha" operator="arithmetic" k2="-1" k3="1"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0.156863 0 0 0 0 0.156863 0 0 0 0 0.156863 0 0 0 1 0"/>
+<feBlend mode="plus-lighter" in2="effect1_innerShadow_10_1555" result="effect2_innerShadow_10_1555"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feMorphology radius="40" operator="dilate" in="SourceAlpha" result="effect3_innerShadow_10_1555"/>
+<feOffset dy="40"/>
+<feGaussianBlur stdDeviation="5"/>
+<feComposite in2="hardAlpha" operator="arithmetic" k2="-1" k3="1"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0.156863 0 0 0 0 0.156863 0 0 0 0 0.156863 0 0 0 1 0"/>
+<feBlend mode="plus-lighter" in2="effect2_innerShadow_10_1555" result="effect3_innerShadow_10_1555"/>
+</filter>
+</defs>
+</svg>

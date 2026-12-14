@@ -10,14 +10,14 @@
 
   :root {
     --bg: #111318;
-    --grid-line: rgba(255,255,255,0.07);
+    --grid-line: rgba(255,255,255,0.14);
     --card-bg: #1b1e26;
     --card-title: #e6e8ec;
     --card-sub: #9aa0ab;
   }
   html[data-theme="light"] {
     --bg: #eef1f4;
-    --grid-line: rgba(0,0,0,0.09);
+    --grid-line: rgba(0,0,0,0.14);
     --card-bg: #ffffff;
     --card-title: #20242b;
     --card-sub: #5b6470;
@@ -47,10 +47,8 @@
     position: absolute;
     inset: 0;
     pointer-events: none;
-    background-image:
-      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
-      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
-    background-size: 40px 40px;
+    background-image: radial-gradient(var(--grid-line) 1.5px, transparent 1.5px);
+    background-size: 28px 28px;
   }
 
   #world {
@@ -262,16 +260,45 @@
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
+    position: relative;
   }
   #toolbarToggle .led {
-    width: 8px;
-    height: 8px;
+    width: 9px;
+    height: 9px;
     border-radius: 50%;
     background: #6b7280;
     flex-shrink: 0;
+    position: absolute;
+    bottom: -1px;
+    right: -1px;
+    z-index: 2;
+    border: 2px solid var(--bg);
+    box-sizing: border-box;
   }
   #toolbarToggle .led.live { background: #4ade80; }
   #toolbarToggle .led.error { background: #ef4444; }
+
+
+
+  /* the toggle sits directly beside the row of action circles, all in
+     one line — matching the Figma reference, where the back-arrow
+     circle and the rest of the icons are one continuous row. Collapsing
+     hides both the row and the rest of the panel, leaving only the
+     toggle circle on screen. */
+  #toggleRow {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    /* sizes to its own content rather than stretching/wrapping to the
+       280px panel width above it, so the toggle circle and the 5
+       action icons always sit in one continuous row, even when that
+       row is wider than the rest of the (narrower) panel below it */
+    align-self: flex-start;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+  }
+  #toolbarButtons.collapsed { display: none; }
 
   #toolbarPanel {
     display: flex;
@@ -282,17 +309,79 @@
 
   #toolbarButtons {
     display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  #toolbarButtons.horizontal {
     flex-direction: row;
     flex-wrap: wrap;
-    align-items: flex-start;
+    align-items: center;
+    gap: 8px;
+  }
+  #toolbarButtons.column {
+    flex-direction: column;
+    align-items: stretch;
+    border-radius: 24px;
   }
   /* in row mode the pills no longer need to stretch to a common width */
-  #toolbarButtons.horizontal .pill {
+  #toolbarButtons .pill {
     width: fit-content;
+  }
+
+  #settingsWrap { position: relative; }
+  #settingsMenu {
+    display: none;
+    position: absolute;
+    top: calc(100% + 10px);
+    left: 0;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 220px;
+    padding: 10px;
+    border-radius: 16px;
+    background: rgba(28, 31, 38, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+    z-index: 20;
+  }
+  #settingsMenu.open { display: flex; }
+  html[data-theme="light"] #settingsMenu {
+    background: rgba(255, 255, 255, 0.9);
+    border-color: rgba(0, 0, 0, 0.1);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+  }
+  .menuItem {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    background: rgba(255, 255, 255, 0.08);
+    border: none;
+    border-radius: 10px;
+    padding: 10px 12px;
+    color: #eef2f5;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+  }
+  .menuItem:hover { background: rgba(255, 255, 255, 0.16); }
+  html[data-theme="light"] .menuItem {
+    background: rgba(0, 0, 0, 0.05);
+    color: #20242b;
+  }
+  html[data-theme="light"] .menuItem:hover { background: rgba(0, 0, 0, 0.09); }
+  .menuItem .dot {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: #e60023;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-size: 13px;
+    font-weight: 700;
+    flex-shrink: 0;
   }
 
   .pill {
@@ -325,6 +414,55 @@
     flex-shrink: 0;
   }
 
+  /* round "liquid glass" icon buttons — a frosted-circle restyle of the
+     main action row (settings, add, lock, fit, sort) plus the menu
+     toggle, based on a Figma concept sketch: colored glass circles that
+     collapse down to a single circle when the whole panel is tucked
+     away. */
+  /* "Liquid Glass" icon buttons — using the actual exported Figma
+     button assets (each SVG already is a complete colored glass circle
+     with its own icon, highlight and shadow baked in), sitting inside
+     a shared frosted capsule that mirrors the "Context Menu — Dimming
+     Overlay" glass panel from the Figma file. */
+  .glassBtn {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 50%;
+    justify-content: center;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    transition: transform 0.1s ease;
+  }
+  .glassBtn:active { transform: scale(0.92); }
+  .glassBtn > span:not(.led) { display: none; }
+  .glassBtn img.dot {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: transparent;
+    pointer-events: none;
+  }
+  #toolbarToggle.glassBtn {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    background: transparent;
+  }
+  #toolbarButtons {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    border-radius: 999px;
+    padding: 8px;
+  }
+  html[data-theme="light"] #toolbarButtons {
+    background: rgba(0, 0, 0, 0.05);
+    border-color: rgba(0, 0, 0, 0.08);
+  }
+
   #status {
     font-size: 12px;
     min-height: 16px;
@@ -344,13 +482,7 @@
     width: fit-content;
   }
 
-  #helpText {
-    font-size: 11px;
-    color: #9aa0ab;
-    padding: 0 4px;
-  }
-
-  #syncBadge {
+#syncBadge {
     font-size: 11px;
     color: #9aa0ab;
     padding: 0 4px;
@@ -495,49 +627,58 @@
 </div>
 
 <div id="toolbarWrap">
-  <button id="toolbarToggle" type="button">
-    <span class="led" id="toggleLed"></span>
-    <span id="toggleLabel">Menu</span>
-  </button>
+  <div id="toggleRow">
+    <button id="toolbarToggle" class="glassBtn glassBtn--toggle" type="button" title="Show/hide menu">
+      <span class="led" id="toggleLed"></span>
+      <img class="dot" id="toggleIcon" src="./icons/toggle-back.svg" alt="" />
+      <span id="toggleLabel">Menu</span>
+    </button>
 
-  <div id="toolbarPanel">
     <div id="toolbarButtons">
-    <button class="pill" id="connectBtn" type="button">
-      <span>connect to</span>
-      <span class="dot">P</span>
-    </button>
-
-    <button class="pill" id="themeBtn" type="button">
-      <span id="themeLabel">dark mode</span>
-      <span class="dot" id="themeDot">🌙</span>
-    </button>
-
-    <button class="pill" id="fitBtn" type="button">
-      <span>fit to screen</span>
-      <span class="dot">⤢</span>
-    </button>
-
-    <button class="pill" id="sortBtn" type="button">
-      <span>sort pins</span>
-      <span class="dot">↕</span>
-    </button>
-
-    <button class="pill" id="lockBtn" type="button">
-      <span id="lockLabel">edit mode</span>
-      <span class="dot" id="lockDot">🔓</span>
-    </button>
-
-    <button class="pill" id="settingsBtn" type="button">
-      <span id="settingsLabel">layout: column</span>
-      <span class="dot" id="settingsDot">⚙</span>
-    </button>
-
-    <a class="pill" id="addLink" href="./add.html">
-      <span>add a pin</span>
-      <span class="dot">+</span>
-    </a>
+    <div id="settingsWrap">
+      <button class="pill glassBtn glassBtn--settings" id="settingsBtn" type="button" title="Settings">
+        <span>settings</span>
+        <img class="dot" id="settingsDot" src="./icons/settings.svg" alt="" />
+      </button>
+      <div id="settingsMenu">
+        <button class="menuItem" id="layoutToggleBtn" type="button">
+          <span id="settingsLabel">layout: row</span>
+          <span class="dot">↔</span>
+        </button>
+        <button class="menuItem" id="themeBtn" type="button">
+          <span id="themeLabel">dark mode</span>
+          <span class="dot" id="themeDot">🌙</span>
+        </button>
+        <button class="menuItem" id="connectBtn" type="button">
+          <span>connect to Pinterest board</span>
+          <span class="dot">P</span>
+        </button>
+      </div>
     </div>
 
+    <a class="pill glassBtn glassBtn--add" id="addLink" href="./add.html" title="Add a pin">
+      <span>add a pin</span>
+      <img class="dot" src="./icons/add.svg" alt="" />
+    </a>
+
+    <button class="pill glassBtn glassBtn--lock" id="lockBtn" type="button" title="Lock / unlock editing">
+      <span id="lockLabel">edit mode</span>
+      <img class="dot" id="lockDot" src="./icons/lock-open.svg" alt="" />
+    </button>
+
+    <button class="pill glassBtn glassBtn--fit" id="fitBtn" type="button" title="Fit to screen">
+      <span>fit to screen</span>
+      <img class="dot" src="./icons/fit.svg" alt="" />
+    </button>
+
+    <button class="pill glassBtn glassBtn--sort" id="sortBtn" type="button" title="Sort pins">
+      <span>sort pins</span>
+      <img class="dot" src="./icons/sort.svg" alt="" />
+    </button>
+    </div>
+  </div>
+
+  <div id="toolbarPanel">
     <div id="syncBadge"><span class="led"></span><span id="syncText">Connecting…</span></div>
     <div id="multiPinningBadge">🔀 MultiPinning — someone else is on this board right now</div>
     <div id="presenceBadge"><span>👀</span><span id="presenceLabel">1 online</span></div>
@@ -546,7 +687,6 @@
     <div id="status"></div>
     <div id="usageLine"></div>
     <button id="clearBtn" type="button" class="hidden">Clear board</button>
-    <div id="helpText">Scroll or pinch to zoom · drag background to pan · tap a card to select, drag its corners to resize · drag an image in from another window to drop it on the board</div>
 
     <div id="adminArea">
       <button class="pill" id="adminToggle" type="button">
@@ -617,11 +757,15 @@
   const toolbarPanel = document.getElementById('toolbarPanel');
   const toggleLed = document.getElementById('toggleLed');
   const toggleLabel = document.getElementById('toggleLabel');
+  const toggleIcon = document.getElementById('toggleIcon');
   const sortBtn = document.getElementById('sortBtn');
   const lockBtn = document.getElementById('lockBtn');
   const settingsBtn = document.getElementById('settingsBtn');
   const settingsLabel = document.getElementById('settingsLabel');
   const settingsDot = document.getElementById('settingsDot');
+  const settingsWrap = document.getElementById('settingsWrap');
+  const settingsMenu = document.getElementById('settingsMenu');
+  const layoutToggleBtn = document.getElementById('layoutToggleBtn');
   const toolbarButtons = document.getElementById('toolbarButtons');
   const lockLabel = document.getElementById('lockLabel');
   const lockDot = document.getElementById('lockDot');
@@ -658,7 +802,11 @@
   }
   function setToolbarCollapsed(collapsed) {
     toolbarPanel.classList.toggle('collapsed', collapsed);
+    toolbarButtons.classList.toggle('collapsed', collapsed);
     toggleLabel.textContent = collapsed ? 'Menu' : 'Hide menu';
+    toolbarToggle.classList.toggle('is-collapsed', collapsed);
+    toggleIcon.src = collapsed ? './icons/toggle-forward.svg' : './icons/toggle-back.svg';
+    if (collapsed) setSettingsMenuOpen(false);
   }
   toolbarToggle.addEventListener('click', () => {
     const collapsed = !toolbarPanel.classList.contains('collapsed');
@@ -680,7 +828,8 @@
   function applyLocked() {
     viewport.classList.toggle('locked', locked);
     lockLabel.textContent = locked ? 'viewer mode' : 'edit mode';
-    lockDot.textContent = locked ? '🔒' : '🔓';
+    lockDot.src = locked ? './icons/lock-closed.svg' : './icons/lock-open.svg';
+    lockBtn.classList.toggle('is-locked', locked);
     if (locked) selectCard(null);
   }
   lockBtn.addEventListener('click', () => {
@@ -690,27 +839,48 @@
     setStatus(locked ? 'Viewer mode on — pins are locked.' : 'Edit mode — pins can be moved again.');
   });
 
-  // ---- settings: toolbar button arrangement (column, stacked top to
-  // bottom, or row, left to right) — stays in the same top-left corner
-  // either way, just a preference for how the buttons lay out. ----
+  // ---- settings: toolbar button arrangement (row, left to right —
+  // the Figma-matching default — or column, stacked top to bottom) —
+  // stays in the same top-left corner either way, just a preference
+  // for how the buttons lay out. Now tucked inside the settings
+  // dropdown instead of being the gear button's own action. ----
   function loadToolbarLayout() {
-    try { return localStorage.getItem('mood-toolbar-layout') === 'row' ? 'row' : 'column'; }
-    catch { return 'column'; }
+    try {
+      const raw = localStorage.getItem('mood-toolbar-layout');
+      if (raw === 'row' || raw === 'column') return raw;
+    } catch { /* ignore */ }
+    return 'row';
   }
   function saveToolbarLayout(value) {
     try { localStorage.setItem('mood-toolbar-layout', value); } catch { /* ignore */ }
   }
   function applyToolbarLayout() {
-    toolbarButtons.classList.toggle('horizontal', toolbarLayout === 'row');
+    toolbarButtons.classList.toggle('column', toolbarLayout === 'column');
     settingsLabel.textContent = toolbarLayout === 'row' ? 'layout: row' : 'layout: column';
-    settingsDot.textContent = toolbarLayout === 'row' ? '↔' : '⚙';
   }
   let toolbarLayout = loadToolbarLayout();
   applyToolbarLayout();
-  settingsBtn.addEventListener('click', () => {
+  layoutToggleBtn.addEventListener('click', () => {
     toolbarLayout = toolbarLayout === 'row' ? 'column' : 'row';
     applyToolbarLayout();
     saveToolbarLayout(toolbarLayout);
+  });
+
+  // ---- settings dropdown: opens beneath the gear button, holding the
+  // layout choice, theme toggle and the Pinterest board-connect
+  // control that used to sit below the toolbar as loose pills. ----
+  function setSettingsMenuOpen(open) {
+    settingsMenu.classList.toggle('open', open);
+    settingsDot.src = open ? './icons/settings-active.svg' : './icons/settings.svg';
+  }
+  settingsBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setSettingsMenuOpen(!settingsMenu.classList.contains('open'));
+  });
+  document.addEventListener('click', (e) => {
+    if (!settingsMenu.classList.contains('open')) return;
+    if (settingsWrap.contains(e.target)) return;
+    setSettingsMenuOpen(false);
   });
 
   function loadTransform() {
