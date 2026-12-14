@@ -24,8 +24,7 @@
 // tight — it's the main thing standing between this endpoint and the
 // open internet.
 const ALLOWED_ORIGINS = [
-  'https://pincanvas.site',
-  'https://www.pincanvas.site'
+  'https://vinotoyo24.github.io'
 ];
 
 function corsHeaders(origin) {
