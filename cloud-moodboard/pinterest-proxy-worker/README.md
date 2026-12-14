@@ -13,12 +13,16 @@ generic microlink preview. The key never reaches the browser.
 3. Open the worker → **Edit code**. Delete everything and paste in the
    contents of `worker.js` from this folder. Click **Deploy**.
 4. Back on the worker's page → **Settings → Variables and Secrets** →
-   add two, both as **Secret** (not plain text):
+   add three, all as **Secret** (not plain text):
    - `LOBSTR_API_KEY` — your Lobstr API key
    - `APP_TOKEN` — a long random string. A ready-made one for this
      project: `7b0a32560990f9ea99ba1a402f6980966fc032d675b294bd`
      (feel free to swap it for your own; just keep it in sync with the
-     `APP_TOKEN` constant in `add.html`).
+     `APP_TOKEN` constant in `add.html`)
+   - `SOCIALFETCH_API_KEY` — your Social Fetch API key (`sfk_...`) from
+     socialfetch.dev, used only for "connect a board" (listing a whole
+     Pinterest board's pins — Lobstr can't do this, only single-pin
+     lookups and keyword search).
 5. Note the worker's URL (shown at the top of its page), something like
    `https://pin-lobstr-proxy.<your-subdomain>.workers.dev`.
 6. In `../add.html`, set `WORKER_URL` (search for `REPLACE-ME`) to that
@@ -42,5 +46,10 @@ generic microlink preview. The key never reaches the browser.
   Lobstr credits would need per-visitor accounts and rate limiting —
   worth it if this ever becomes multi-user (see "general security
   hardening" in the project notes), overkill for a single-person board.
-- Each successful call costs 1 Lobstr credit (check your balance /
-  plan at lobstr.io). A failed or empty Lobstr response costs nothing.
+- Each successful single-pin call costs 1 Lobstr credit (check your
+  balance / plan at lobstr.io). A failed or empty Lobstr response costs
+  nothing.
+- Each successful page of board-pins results costs 1 Social Fetch
+  credit (separate account, separate balance — check it at
+  socialfetch.dev). Importing a whole board costs roughly 1 credit per
+  page of results it returns, not 1 per pin.

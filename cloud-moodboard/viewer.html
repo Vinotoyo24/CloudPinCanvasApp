@@ -273,6 +273,21 @@
   }
   #toolbarPanel.collapsed { display: none; }
 
+  #toolbarButtons {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  #toolbarButtons.horizontal {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  /* in row mode the pills no longer need to stretch to a common width */
+  #toolbarButtons.horizontal .pill {
+    width: fit-content;
+  }
+
   .pill {
     display: inline-flex;
     align-items: center;
@@ -345,6 +360,41 @@
   }
   #syncBadge.live .led { background: #4ade80; }
   #syncBadge.error .led { background: #ef4444; }
+
+  #presenceBadge {
+    font-size: 11px;
+    color: #9aa0ab;
+    padding: 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    width: fit-content;
+  }
+  #presenceList {
+    display: none;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    color: #cdd3da;
+    padding: 2px 4px 2px 18px;
+  }
+  #presenceList.open { display: flex; }
+  #presenceList .you { color: #4ade80; font-weight: 600; }
+
+  #multiPinningBadge {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    color: #1a1c22;
+    background: #f4c95d;
+    border-radius: 999px;
+    padding: 6px 10px;
+    width: fit-content;
+  }
+  #multiPinningBadge.show { display: flex; }
 </style>
 </head>
 <body>
@@ -361,6 +411,7 @@
   </button>
 
   <div id="toolbarPanel">
+    <div id="toolbarButtons">
     <button class="pill" id="connectBtn" type="button">
       <span>connect to</span>
       <span class="dot">P</span>
@@ -386,12 +437,21 @@
       <span class="dot" id="lockDot">🔓</span>
     </button>
 
+    <button class="pill" id="settingsBtn" type="button">
+      <span id="settingsLabel">layout: column</span>
+      <span class="dot" id="settingsDot">⚙</span>
+    </button>
+
     <a class="pill" id="addLink" href="./add.html">
       <span>add a pin</span>
       <span class="dot">+</span>
     </a>
+    </div>
 
     <div id="syncBadge"><span class="led"></span><span id="syncText">Connecting…</span></div>
+    <div id="multiPinningBadge">🔀 MultiPinning — someone else is on this board right now</div>
+    <div id="presenceBadge"><span>👀</span><span id="presenceLabel">1 online</span></div>
+    <div id="presenceList"></div>
     <div id="status"></div>
     <button id="clearBtn" type="button">Clear board</button>
     <div id="helpText">Scroll or pinch to zoom · drag background to pan · tap a card to select, drag its corners to resize · drag an image in from another window to drop it on the board</div>
@@ -400,6 +460,7 @@
 
 <script type="module">
   import { ready, db } from './firebase-config.js';
+  import { startPresence } from './presence.js';
   import {
     collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot, getDocs, writeBatch, serverTimestamp
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
@@ -423,6 +484,10 @@
   const fitBtn = document.getElementById('fitBtn');
   const syncBadge = document.getElementById('syncBadge');
   const syncText = document.getElementById('syncText');
+  const presenceBadge = document.getElementById('presenceBadge');
+  const presenceLabel = document.getElementById('presenceLabel');
+  const presenceList = document.getElementById('presenceList');
+  const multiPinningBadge = document.getElementById('multiPinningBadge');
   const toolbarWrap = document.getElementById('toolbarWrap');
   const toolbarToggle = document.getElementById('toolbarToggle');
   const toolbarPanel = document.getElementById('toolbarPanel');
@@ -430,6 +495,10 @@
   const toggleLabel = document.getElementById('toggleLabel');
   const sortBtn = document.getElementById('sortBtn');
   const lockBtn = document.getElementById('lockBtn');
+  const settingsBtn = document.getElementById('settingsBtn');
+  const settingsLabel = document.getElementById('settingsLabel');
+  const settingsDot = document.getElementById('settingsDot');
+  const toolbarButtons = document.getElementById('toolbarButtons');
   const lockLabel = document.getElementById('lockLabel');
   const lockDot = document.getElementById('lockDot');
 
@@ -495,6 +564,29 @@
     applyLocked();
     saveLocked(locked);
     setStatus(locked ? 'Viewer mode on — pins are locked.' : 'Edit mode — pins can be moved again.');
+  });
+
+  // ---- settings: toolbar button arrangement (column, stacked top to
+  // bottom, or row, left to right) — stays in the same top-left corner
+  // either way, just a preference for how the buttons lay out. ----
+  function loadToolbarLayout() {
+    try { return localStorage.getItem('mood-toolbar-layout') === 'row' ? 'row' : 'column'; }
+    catch { return 'column'; }
+  }
+  function saveToolbarLayout(value) {
+    try { localStorage.setItem('mood-toolbar-layout', value); } catch { /* ignore */ }
+  }
+  function applyToolbarLayout() {
+    toolbarButtons.classList.toggle('horizontal', toolbarLayout === 'row');
+    settingsLabel.textContent = toolbarLayout === 'row' ? 'layout: row' : 'layout: column';
+    settingsDot.textContent = toolbarLayout === 'row' ? '↔' : '⚙';
+  }
+  let toolbarLayout = loadToolbarLayout();
+  applyToolbarLayout();
+  settingsBtn.addEventListener('click', () => {
+    toolbarLayout = toolbarLayout === 'row' ? 'column' : 'row';
+    applyToolbarLayout();
+    saveToolbarLayout(toolbarLayout);
   });
 
   function loadTransform() {
@@ -1263,6 +1355,29 @@
       setSyncState('error', 'Sign-in failed');
       setStatus('Could not sign in to Firebase: ' + err.message, true);
     });
+
+  // ---- presence: who's on the board right now ----
+  presenceBadge.addEventListener('click', () => {
+    presenceList.classList.toggle('open');
+  });
+
+  startPresence('viewer', (people) => {
+    presenceLabel.textContent = people.length === 1 ? '1 online' : `${people.length} online`;
+    multiPinningBadge.classList.toggle('show', people.length > 1);
+
+    presenceList.innerHTML = '';
+    people
+      .slice()
+      .sort((a, b) => (a.isYou === b.isYou) ? 0 : (a.isYou ? -1 : 1))
+      .forEach((person) => {
+        const row = document.createElement('div');
+        if (person.isYou) row.className = 'you';
+        row.textContent = person.isYou
+          ? `${person.nickname} (you)`
+          : `${person.nickname}${person.page === 'add' ? ' — adding a pin' : ''}`;
+        presenceList.appendChild(row);
+      });
+  });
 </script>
 </body>
 </html>

@@ -85,6 +85,36 @@
   }
   button.galleryBtn:disabled { opacity: 0.6; }
 
+  .boardRow {
+    width: 100%;
+    max-width: 380px;
+    display: flex;
+    gap: 8px;
+  }
+  button.boardBtn {
+    background: #1b1e26;
+    border: 1px solid #343945;
+    color: #e6e8ec;
+    border-radius: 10px;
+    padding: 13px 16px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button.boardBtn:disabled { opacity: 0.6; }
+
+  #boardStatus {
+    width: 100%;
+    max-width: 380px;
+    font-size: 13px;
+    min-height: 18px;
+    margin-top: 8px;
+    color: #9aa0ab;
+  }
+  #boardStatus.error { color: #ffb4b4; }
+  #boardStatus.ok { color: #8fd19e; }
+
   #status {
     width: 100%;
     max-width: 380px;
@@ -141,6 +171,11 @@
     font-size: 13px;
     text-decoration: none;
   }
+  #presenceLine {
+    margin-top: 10px;
+    color: #5b6470;
+    font-size: 12px;
+  }
 </style>
 </head>
 <body>
@@ -158,15 +193,24 @@
 <button type="button" class="galleryBtn" id="galleryBtn">Add from gallery / files</button>
 <input type="file" id="galleryInput" accept="image/*" multiple hidden />
 
+<div class="orDivider">or</div>
+<form class="boardRow" id="boardForm">
+  <input id="boardInput" type="text" placeholder="https://pinterest.com/you/board-name/" autocomplete="off" inputmode="url" autocapitalize="off" autocorrect="off" />
+  <button class="boardBtn" id="boardBtn" type="submit">Connect board</button>
+</form>
+<div id="boardStatus"></div>
+
 <div class="recent" id="recentWrap" style="display:none;">
   <h2>Recently added</h2>
   <div id="recentList"></div>
 </div>
 
 <a class="viewerLink" href="./viewer.html">Open the board viewer →</a>
+<div id="presenceLine"></div>
 
 <script type="module">
   import { ready, db } from './firebase-config.js';
+  import { startPresence } from './presence.js';
   import {
     collection, addDoc, serverTimestamp, query, orderBy, limit, onSnapshot
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
@@ -179,6 +223,11 @@
   const recentList = document.getElementById('recentList');
   const galleryBtn = document.getElementById('galleryBtn');
   const galleryInput = document.getElementById('galleryInput');
+  const boardForm = document.getElementById('boardForm');
+  const boardInput = document.getElementById('boardInput');
+  const boardBtn = document.getElementById('boardBtn');
+  const boardStatusEl = document.getElementById('boardStatus');
+  const presenceLine = document.getElementById('presenceLine');
 
   function setStatus(msg, kind) {
     statusEl.textContent = msg || '';
@@ -224,6 +273,34 @@
 
   function isPinterestLink(url) {
     return /pinterest\.[a-z.]+\/pin\//i.test(url) || /pin\.it\//i.test(url);
+  }
+
+  function setBoardStatus(message, kind) {
+    boardStatusEl.textContent = message;
+    boardStatusEl.className = kind || '';
+  }
+
+  function isPinterestBoardLink(url) {
+    // A board URL looks like pinterest.com/<username>/<board-name>/ — a
+    // single path segment after the domain is a profile, not a board,
+    // and /pin/ is a single pin, not a board.
+    return /pinterest\.[a-z.]+\/[^/]+\/[^/]+\/?$/i.test(url) && !/\/pin\//i.test(url);
+  }
+
+  // One page of a board's pins via the Worker (Social Fetch under the
+  // hood — see pinterest-proxy-worker/worker.js). Each call is 1 Social
+  // Fetch credit, separate from the Lobstr credits single-pin lookups use.
+  async function fetchBoardPinsPage(boardUrl, cursor) {
+    const res = await fetch(WORKER_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-App-Token': APP_TOKEN },
+      body: JSON.stringify({ action: 'board', board: boardUrl, cursor: cursor || undefined })
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || `Board lookup failed (${res.status})`);
+    }
+    return body; // { pins: [...], nextCursor, hasMore }
   }
 
   async function fetchPinterestPreview(url) {
@@ -420,6 +497,102 @@
       galleryBtn.disabled = false;
       addBtn.disabled = false;
     }
+  });
+
+  // One-time import of a Pinterest board's pins. "Realtime" sync (new
+  // pins added to the source board later showing up automatically) isn't
+  // implemented — that needs its own server-side infrastructure (a
+  // scheduled job writing to Firestore with no browser involved), which
+  // is a separate, bigger piece of work than this bulk import.
+  const MAX_BOARD_PAGES = 15; // safety cap: ~15 Social Fetch credits worst case
+
+  boardForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const url = boardInput.value.trim();
+    if (!url) return;
+
+    let normalized = url;
+    if (!/^https?:\/\//i.test(normalized)) normalized = 'https://' + normalized;
+
+    if (!isPinterestBoardLink(normalized)) {
+      const proceed = confirm(
+        'That doesn\'t look like a Pinterest board link (pinterest.com/username/board-name/). Try anyway?'
+      );
+      if (!proceed) return;
+    }
+
+    const proceedCost = confirm(
+      'This fetches the board\'s pins a page at a time, 1 Social Fetch credit per page ' +
+      `(up to ${MAX_BOARD_PAGES} pages this run). This is a one-time import, not a live sync — ` +
+      'run it again later to pick up new pins added to the board. Continue?'
+    );
+    if (!proceedCost) return;
+
+    boardBtn.disabled = true;
+    addBtn.disabled = true;
+    galleryBtn.disabled = true;
+
+    try {
+      await ready;
+      let cursor = null;
+      let imported = 0;
+      let pages = 0;
+
+      do {
+        pages += 1;
+        setBoardStatus(`Fetching page ${pages}…`);
+        const page = await fetchBoardPinsPage(normalized, cursor);
+        const pins = page.pins || [];
+
+        for (const p of pins) {
+          if (!p.image) continue; // nothing to show on the canvas without an image
+          const pos = randomScatter();
+          await addDoc(collection(db, 'pins'), {
+            url: p.link || normalized,
+            title: p.title || '',
+            image: p.image,
+            x: pos.x,
+            y: pos.y,
+            width: 260,
+            height: 190,
+            expanded: false,
+            createdAt: serverTimestamp()
+          });
+          imported += 1;
+          setBoardStatus(`Imported ${imported} pin${imported === 1 ? '' : 's'}…`);
+        }
+
+        cursor = page.nextCursor;
+        if (!page.hasMore || !cursor) break;
+      } while (pages < MAX_BOARD_PAGES);
+
+      if (imported === 0) {
+        setBoardStatus('No pins found on that board — double-check it\'s public and the link is right.', 'error');
+      } else {
+        const more = pages >= MAX_BOARD_PAGES ? ' (stopped at the page cap — run it again to continue from here)' : '';
+        setBoardStatus(`Imported ${imported} pin${imported === 1 ? '' : 's'} from the board${more}.`, 'ok');
+        boardInput.value = '';
+      }
+    } catch (err) {
+      console.error(err);
+      setBoardStatus(err.message || 'Failed to import that board.', 'error');
+    } finally {
+      boardBtn.disabled = false;
+      addBtn.disabled = false;
+      galleryBtn.disabled = false;
+    }
+  });
+
+  // Quiet readout of who else is around — full presence list with
+  // nicknames lives on the viewer page; this is just a headcount so you
+  // know if you might be adding pins alongside someone else right now.
+  startPresence('add', (people) => {
+    const others = people.filter((p) => !p.isYou).length;
+    presenceLine.textContent = others === 0
+      ? ''
+      : others === 1
+        ? '👀 1 other person is on the board right now'
+        : `👀 ${others} other people are on the board right now`;
   });
 
   // a little feedback beyond "Added." — shows the last few things you've

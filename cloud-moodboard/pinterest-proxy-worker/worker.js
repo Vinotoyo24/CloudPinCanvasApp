@@ -13,12 +13,17 @@
 //
 // ---- Required Worker secrets/vars (set in the Cloudflare dashboard,
 // Workers & Pages -> this worker -> Settings -> Variables) ----
-//   LOBSTR_API_KEY  (Encrypted)  your Lobstr API key
-//   APP_TOKEN       (Encrypted)  a long random string add.html also sends
-//                                 back (see fetchPinterestPreview() there)
+//   LOBSTR_API_KEY       (Encrypted)  your Lobstr API key
+//   APP_TOKEN            (Encrypted)  a long random string add.html also
+//                                      sends back (see fetchPinterestPreview())
+//   SOCIALFETCH_API_KEY  (Encrypted)  your Social Fetch API key (sfk_...),
+//                                      from socialfetch.dev — used for the
+//                                      "connect a board" feature, which
+//                                      lists the pins on a whole Pinterest
+//                                      board (Lobstr has no such operation)
 //
-// Neither value lives in this file — they're injected at runtime as
-// `env.LOBSTR_API_KEY` / `env.APP_TOKEN`.
+// None of these values live in this file — they're injected at runtime as
+// `env.LOBSTR_API_KEY` / `env.APP_TOKEN` / `env.SOCIALFETCH_API_KEY`.
 
 // Add every origin add.html is actually served from. Keep this list
 // tight — it's the main thing standing between this endpoint and the
@@ -42,6 +47,55 @@ function json(body, status, origin) {
     status,
     headers: { 'Content-Type': 'application/json', ...corsHeaders(origin) }
   });
+}
+
+// Pins on a whole Pinterest board, via Social Fetch's board-pins endpoint
+// (GET /v1/pinterest/boards/pins?url=...). Lobstr has no equivalent — it
+// can look up one pin or run a keyword search, but can't list a specific
+// board's contents, so this is a second provider used only for this one
+// feature.
+async function handleBoard(body, env, origin) {
+  const board = (body.board || '').trim();
+  if (!board) {
+    return json({ error: 'Missing "board" (a Pinterest board URL, e.g. pinterest.com/username/board-name/)' }, 400, origin);
+  }
+  if (!env.SOCIALFETCH_API_KEY) {
+    return json({ error: 'Worker is missing SOCIALFETCH_API_KEY — add it in the Cloudflare dashboard' }, 500, origin);
+  }
+
+  const params = new URLSearchParams({ url: board });
+  if (body.cursor) params.set('cursor', String(body.cursor));
+
+  let sfRes;
+  try {
+    sfRes = await fetch(`https://api.socialfetch.dev/v1/pinterest/boards/pins?${params.toString()}`, {
+      headers: { 'x-api-key': env.SOCIALFETCH_API_KEY }
+    });
+  } catch (err) {
+    return json({ error: 'Could not reach Social Fetch: ' + err.message }, 502, origin);
+  }
+
+  if (!sfRes.ok) {
+    const detail = await sfRes.text().catch(() => '');
+    return json({ error: `Social Fetch returned ${sfRes.status}`, detail: detail.slice(0, 500) }, 502, origin);
+  }
+
+  const data = await sfRes.json();
+  const pins = (data.data && data.data.pins) || [];
+  const page = (data.data && data.data.page) || {};
+
+  const trimmed = pins.map((p) => ({
+    title: p.title || p.description || board,
+    image: (p.image && p.image.url) || '',
+    link: p.link || p.url || board,
+    domain: p.domain || ''
+  }));
+
+  return json({
+    pins: trimmed,
+    nextCursor: page.nextCursor || null,
+    hasMore: Boolean(page.hasMore)
+  }, 200, origin);
 }
 
 export default {
@@ -71,6 +125,12 @@ export default {
       body = await request.json();
     } catch {
       return json({ error: 'Invalid JSON body' }, 400, origin);
+    }
+
+    const action = body.action || (body.board ? 'board' : 'pin');
+
+    if (action === 'board') {
+      return handleBoard(body, env, origin);
     }
 
     const pin = (body.pin || '').trim();
