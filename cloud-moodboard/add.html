@@ -62,6 +62,29 @@
     cursor: pointer;
   }
   button.add:disabled { opacity: 0.6; }
+
+  .orDivider {
+    width: 100%;
+    max-width: 380px;
+    text-align: center;
+    color: #5b6470;
+    font-size: 12px;
+    margin: 16px 0 2px;
+  }
+  button.galleryBtn {
+    width: 100%;
+    max-width: 380px;
+    background: #1b1e26;
+    border: 1px solid #343945;
+    color: #e6e8ec;
+    border-radius: 10px;
+    padding: 13px 14px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button.galleryBtn:disabled { opacity: 0.6; }
+
   #status {
     width: 100%;
     max-width: 380px;
@@ -131,6 +154,10 @@
 </form>
 <div id="status"></div>
 
+<div class="orDivider">or</div>
+<button type="button" class="galleryBtn" id="galleryBtn">Add from gallery / files</button>
+<input type="file" id="galleryInput" accept="image/*" multiple hidden />
+
 <div class="recent" id="recentWrap" style="display:none;">
   <h2>Recently added</h2>
   <div id="recentList"></div>
@@ -150,6 +177,8 @@
   const statusEl = document.getElementById('status');
   const recentWrap = document.getElementById('recentWrap');
   const recentList = document.getElementById('recentList');
+  const galleryBtn = document.getElementById('galleryBtn');
+  const galleryInput = document.getElementById('galleryInput');
 
   function setStatus(msg, kind) {
     statusEl.textContent = msg || '';
@@ -213,6 +242,36 @@
       title: json.data.title || json.data.publisher || url,
       image: (json.data.image && json.data.image.url) || (json.data.logo && json.data.logo.url) || ''
     };
+  }
+
+  // Shrinks a picked image client-side before it ever reaches Firestore.
+  // Firestore caps a document at 1MB, and a raw phone photo easily blows
+  // past that on its own — so this resizes to a reasonable max dimension
+  // and re-encodes as JPEG before we base64 it into the `image` field.
+  function compressImageFile(file, maxDim = 1400, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read that file.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Could not read that image.'));
+        img.onload = () => {
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
   }
 
   // the add page doesn't know where the viewer's camera currently is (it's
@@ -291,6 +350,47 @@
       console.error(err);
       setStatus(err.message || 'Failed to add that link.', 'error');
     } finally {
+      addBtn.disabled = false;
+    }
+  });
+
+  galleryBtn.addEventListener('click', () => galleryInput.click());
+
+  galleryInput.addEventListener('change', async () => {
+    const files = Array.from(galleryInput.files || []);
+    galleryInput.value = '';
+    if (!files.length) return;
+
+    galleryBtn.disabled = true;
+    addBtn.disabled = true;
+
+    try {
+      await ready;
+      for (const file of files) {
+        setStatus(files.length > 1 ? `Adding ${file.name}…` : 'Adding image…');
+        const dataUrl = await compressImageFile(file);
+        const pos = randomScatter();
+        await addDoc(collection(db, 'pins'), {
+          url: dataUrl,
+          title: file.name,
+          image: dataUrl,
+          x: pos.x,
+          y: pos.y,
+          width: 260,
+          height: 190,
+          expanded: false,
+          createdAt: serverTimestamp()
+        });
+      }
+      setStatus(
+        files.length > 1 ? `Added ${files.length} images.` : 'Added — it’ll show up on the viewer right away.',
+        'ok'
+      );
+    } catch (err) {
+      console.error(err);
+      setStatus(err.message || 'Failed to add from gallery.', 'error');
+    } finally {
+      galleryBtn.disabled = false;
       addBtn.disabled = false;
     }
   });

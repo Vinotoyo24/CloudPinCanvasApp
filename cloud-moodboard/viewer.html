@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <title>Mood Board Viewer</title>
 <link rel="icon" href="./icons/icon-192.png" />
 <style>
@@ -178,6 +178,27 @@
   .card:hover .remove,
   .card.selected .remove { opacity: 1; }
 
+  /* Hover never fires on a touchscreen, so a control that only reveals on
+     hover is invisible on iPad/phone until the card happens to be
+     selected — and even then it's a small target for a finger. On any
+     device with no real hover (touch), skip the reveal animation and
+     just show these a bit bigger. */
+  @media (hover: none) {
+    .card .remove,
+    .card .dropdownToggle {
+      opacity: 1;
+      width: 28px;
+      height: 28px;
+    }
+    .card .dropdownToggle { line-height: 28px; }
+  }
+
+  /* viewer/locked mode: pins can be panned/zoomed/expanded but not moved,
+     resized, or deleted */
+  #viewport.locked .card { cursor: default; }
+  #viewport.locked .card .remove,
+  #viewport.locked .handle { display: none !important; }
+
   .handle {
     position: absolute;
     width: 28px;
@@ -204,8 +225,8 @@
 
   #toolbarWrap {
     position: absolute;
-    top: 16px;
-    left: 16px;
+    top: max(16px, env(safe-area-inset-top));
+    left: max(16px, env(safe-area-inset-left));
     z-index: 10;
     display: flex;
     flex-direction: column;
@@ -355,6 +376,16 @@
       <span class="dot">⤢</span>
     </button>
 
+    <button class="pill" id="sortBtn" type="button">
+      <span>sort pins</span>
+      <span class="dot">↕</span>
+    </button>
+
+    <button class="pill" id="lockBtn" type="button">
+      <span id="lockLabel">edit mode</span>
+      <span class="dot" id="lockDot">🔓</span>
+    </button>
+
     <a class="pill" id="addLink" href="./add.html">
       <span>add a pin</span>
       <span class="dot">+</span>
@@ -397,6 +428,19 @@
   const toolbarPanel = document.getElementById('toolbarPanel');
   const toggleLed = document.getElementById('toggleLed');
   const toggleLabel = document.getElementById('toggleLabel');
+  const sortBtn = document.getElementById('sortBtn');
+  const lockBtn = document.getElementById('lockBtn');
+  const lockLabel = document.getElementById('lockLabel');
+  const lockDot = document.getElementById('lockDot');
+
+  // Coarse pointer + no hover is the actual signal for "this is a touch
+  // device" (iPad, phone) — more reliable than sniffing the user agent,
+  // and it also catches a touch laptop. Tags <html> with a class so CSS
+  // elsewhere (the always-visible remove/dropdown controls, above) and
+  // the toolbar default below can both key off real device capability.
+  const isTouchDevice = window.matchMedia('(hover: none) and (pointer: coarse)').matches
+    || navigator.maxTouchPoints > 0;
+  document.documentElement.classList.toggle('touch-device', isTouchDevice);
 
   // ---- view-only local state: where you're panned to, your theme, and
   // whether the toolbar panel is tucked away. These are per-device
@@ -404,6 +448,7 @@
   // than syncing through Firestore. ----
   let transform = { x: 0, y: 0, scale: 1 };
   let selectedId = null;
+  let locked = false;
 
   // the toolbar starts collapsed on a narrow screen (an iPad in a skinny
   // split-view, or a phone) so it doesn't eat most of the visible canvas —
@@ -413,7 +458,7 @@
       const raw = localStorage.getItem('mood-viewer-toolbar-collapsed');
       if (raw !== null) return raw === '1';
     } catch { /* ignore */ }
-    return window.matchMedia('(max-width: 600px)').matches;
+    return isTouchDevice || window.matchMedia('(max-width: 600px)').matches;
   }
   function saveToolbarCollapsed(collapsed) {
     try { localStorage.setItem('mood-viewer-toolbar-collapsed', collapsed ? '1' : '0'); } catch { /* ignore */ }
@@ -426,6 +471,30 @@
     const collapsed = !toolbarPanel.classList.contains('collapsed');
     setToolbarCollapsed(collapsed);
     saveToolbarCollapsed(collapsed);
+  });
+
+  // ---- lock / viewer mode: pan, zoom and expand-to-view a pin still
+  // work, but you can't drag, resize, delete a pin or clear the board.
+  // Handy for handing the device to someone else to just look through,
+  // or to stop pins getting bumped by accident on a touchscreen. ----
+  function loadLocked() {
+    try { return localStorage.getItem('mood-viewer-locked') === '1'; }
+    catch { return false; }
+  }
+  function saveLocked(value) {
+    try { localStorage.setItem('mood-viewer-locked', value ? '1' : '0'); } catch { /* ignore */ }
+  }
+  function applyLocked() {
+    viewport.classList.toggle('locked', locked);
+    lockLabel.textContent = locked ? 'viewer mode' : 'edit mode';
+    lockDot.textContent = locked ? '🔒' : '🔓';
+    if (locked) selectCard(null);
+  }
+  lockBtn.addEventListener('click', () => {
+    locked = !locked;
+    applyLocked();
+    saveLocked(locked);
+    setStatus(locked ? 'Viewer mode on — pins are locked.' : 'Edit mode — pins can be moved again.');
   });
 
   function loadTransform() {
@@ -535,6 +604,55 @@
   }
   fitBtn.addEventListener('click', fitToScreen);
 
+  // Arranges every pin into a tidy grid, oldest-added first (left to
+  // right, top to bottom), instead of the loose scatter they land in
+  // when added from the phone page. Writes the new positions back to
+  // Firestore so the layout syncs to every device, same as a drag would.
+  function timestampMillis(ts) {
+    if (!ts) return 0;
+    if (typeof ts.toMillis === 'function') return ts.toMillis();
+    return 0;
+  }
+  function sortPins() {
+    if (locked) {
+      setStatus('Turn off viewer mode to rearrange pins.');
+      return;
+    }
+    const entries = Array.from(cardEls.values());
+    if (entries.length === 0) {
+      setStatus('No pins to sort yet.');
+      return;
+    }
+
+    entries.sort((a, b) => timestampMillis(a.card.createdAt) - timestampMillis(b.card.createdAt));
+
+    const gap = 24;
+    const cellW = Math.max(...entries.map((e) => e.card.width)) + gap;
+    const cellH = Math.max(...entries.map((e) => e.card.height)) + gap;
+    const cols = Math.max(1, Math.round(Math.sqrt(entries.length * (cellH / cellW))) || 1);
+
+    const batch = writeBatch(db);
+    entries.forEach((entry, i) => {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = 40 + col * cellW;
+      const y = 40 + row * cellH;
+      entry.card.x = x;
+      entry.card.y = y;
+      entry.el.style.left = x + 'px';
+      entry.el.style.top = y + 'px';
+      batch.update(pinRef(entry.card.id), { x, y });
+    });
+
+    batch.commit()
+      .then(() => {
+        setStatus('Sorted by date added.');
+        fitToScreen();
+      })
+      .catch((err) => setStatus('Could not sort: ' + err.message, true));
+  }
+  sortBtn.addEventListener('click', sortPins);
+
   function selectCard(id) {
     selectedId = id;
     document.querySelectorAll('.card').forEach((el) => {
@@ -565,7 +683,8 @@
       y: data.y || 0,
       width: data.width || DEFAULT_WIDTH,
       height: data.height || DEFAULT_HEIGHT,
-      expanded: Boolean(data.expanded)
+      expanded: Boolean(data.expanded),
+      createdAt: data.createdAt || null
     };
 
     const el = document.createElement('div');
@@ -623,6 +742,7 @@
     removeBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
     removeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (locked) return;
       deleteDoc(pinRef(id)).catch((err) => setStatus('Could not remove: ' + err.message, true));
     });
     el.appendChild(removeBtn);
@@ -677,6 +797,7 @@
     card.title = data.title;
     card.image = data.image;
     card.url = data.url;
+    card.createdAt = data.createdAt || card.createdAt;
 
     el.style.left = card.x + 'px';
     el.style.top = card.y + 'px';
@@ -727,6 +848,7 @@
   }
 
   clearBtn.addEventListener('click', async () => {
+    if (locked) { setStatus('Turn off viewer mode to clear the board.'); return; }
     if (cardEls.size === 0) return;
     if (!confirm('Clear all pins from the shared board? This removes them for every device.')) return;
     try {
@@ -885,6 +1007,7 @@
   viewport.addEventListener('drop', async (e) => {
     e.preventDefault();
     viewport.classList.remove('drag-over');
+    if (locked) { setStatus('Turn off viewer mode to add pins.'); return; }
 
     const rect = viewport.getBoundingClientRect();
     const screenX = e.clientX - rect.left;
@@ -944,6 +1067,7 @@
       e.stopPropagation();
       if (e.target.closest('.remove') || e.target.closest('a') || e.target.closest('.handle') || e.target.closest('.dropdownToggle')) return;
       selectCard(id);
+      if (locked) return;
       dragging = true;
       moved = false;
       entry.locallyActive = true;
@@ -989,6 +1113,7 @@
 
     handleEl.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      if (locked) return;
       resizing = true;
       entry.locallyActive = true;
       pointerId = e.pointerId;
@@ -1059,6 +1184,8 @@
   loadTransform();
   applyWorldTransform();
   setToolbarCollapsed(loadToolbarCollapsed());
+  locked = loadLocked();
+  applyLocked();
 
   ready
     .then(() => {
