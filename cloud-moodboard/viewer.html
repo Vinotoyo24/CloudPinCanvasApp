@@ -241,7 +241,13 @@
        screen and hiding every pin underneath it */
     width: min(280px, calc(100vw - 32px));
     max-height: calc(100vh - 32px);
-    overflow-y: auto;
+    /* deliberately NOT overflow-y here: setting scroll on only one
+       axis forces browsers to clip/scroll the other axis too, which
+       was cutting the icon row (wider than this 280px column) off on
+       the right. The row's own container below sizes to content and
+       is allowed to overflow this width; only the status/help/admin
+       column (#toolbarPanel) scrolls vertically if it runs long. */
+    overflow: visible;
   }
 
   /* a small always-visible toggle, so the full panel (pills, status,
@@ -304,6 +310,9 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+    max-height: calc(100vh - 160px);
+    overflow-y: auto;
+    overflow-x: hidden;
   }
   #toolbarPanel.collapsed { display: none; }
 
@@ -333,6 +342,10 @@
     flex-direction: column;
     gap: 8px;
     min-width: 220px;
+    width: max-content;
+    max-width: calc(100vw - 48px);
+    max-height: calc(100vh - 120px);
+    overflow-y: auto;
     padding: 10px;
     border-radius: 16px;
     background: rgba(28, 31, 38, 0.85);
@@ -343,6 +356,28 @@
     z-index: 20;
   }
   #settingsMenu.open { display: flex; }
+  .menuDivider {
+    height: 1px;
+    background: rgba(255, 255, 255, 0.12);
+    margin: 2px 0;
+  }
+  html[data-theme="light"] .menuDivider { background: rgba(0, 0, 0, 0.1); }
+  /* the status/presence rows and the admin form were styled for the
+     old full-width panel below the toolbar; keep them readable at the
+     dropdown's own width instead of forcing it wide */
+  #settingsMenu #syncBadge,
+  #settingsMenu #multiPinningBadge,
+  #settingsMenu #presenceBadge,
+  #settingsMenu #presenceList,
+  #settingsMenu #blockedSection,
+  #settingsMenu #status,
+  #settingsMenu #usageLine {
+    font-size: 12px;
+  }
+  #settingsMenu #adminArea,
+  #settingsMenu #adminForm {
+    width: 100%;
+  }
   html[data-theme="light"] #settingsMenu {
     background: rgba(255, 255, 255, 0.9);
     border-color: rgba(0, 0, 0, 0.1);
@@ -374,14 +409,28 @@
     width: 24px;
     height: 24px;
     border-radius: 50%;
-    background: #e60023;
+    background: rgba(255, 255, 255, 0.14);
     display: flex;
     align-items: center;
     justify-content: center;
-    color: white;
+    color: #eef2f5;
     font-size: 13px;
     font-weight: 700;
     flex-shrink: 0;
+  }
+  html[data-theme="light"] .menuItem .dot {
+    background: rgba(0, 0, 0, 0.08);
+    color: #20242b;
+  }
+  /* the Pinterest badge keeps the brand's own red; it's the only one
+     that should read as a colored/branded badge */
+  .menuItem .dot--pinterest {
+    background: #e60023;
+    color: white;
+  }
+  html[data-theme="light"] .menuItem .dot--pinterest {
+    background: #e60023;
+    color: white;
   }
 
   .pill {
@@ -436,6 +485,12 @@
     transition: transform 0.1s ease;
   }
   .glassBtn:active { transform: scale(0.92); }
+  /* native focus ring (shows as a white/gray outline ring after a
+     click, not just keyboard tabbing) clashes with the clean glass
+     look — drop it for mouse interaction, keep a subtle one for
+     keyboard users only */
+  .glassBtn:focus { outline: none; }
+  .glassBtn:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.5); outline-offset: 2px; }
   .glassBtn > span:not(.led) { display: none; }
   .glassBtn img.dot {
     width: 100%;
@@ -630,7 +685,7 @@
   <div id="toggleRow">
     <button id="toolbarToggle" class="glassBtn glassBtn--toggle" type="button" title="Show/hide menu">
       <span class="led" id="toggleLed"></span>
-      <img class="dot" id="toggleIcon" src="./icons/toggle-back.svg" alt="" />
+      <img class="dot" id="toggleIcon" src="./icons/toggle-back.svg?v=3" alt="" />
       <span id="toggleLabel">Menu</span>
     </button>
 
@@ -638,9 +693,20 @@
     <div id="settingsWrap">
       <button class="pill glassBtn glassBtn--settings" id="settingsBtn" type="button" title="Settings">
         <span>settings</span>
-        <img class="dot" id="settingsDot" src="./icons/settings.svg" alt="" />
+        <img class="dot" id="settingsDot" src="./icons/settings.svg?v=2" alt="" />
       </button>
       <div id="settingsMenu">
+        <div id="syncBadge"><span class="led"></span><span id="syncText">Connecting…</span></div>
+        <div id="multiPinningBadge">🔀 MultiPinning — someone else is on this board right now</div>
+        <div id="presenceBadge"><span>👀</span><span id="presenceLabel">1 online</span></div>
+        <div id="presenceList"></div>
+        <div id="blockedSection"></div>
+        <div id="status"></div>
+        <div id="usageLine"></div>
+        <button id="clearBtn" type="button" class="hidden">Clear board</button>
+
+        <div class="menuDivider"></div>
+
         <button class="menuItem" id="layoutToggleBtn" type="button">
           <span id="settingsLabel">layout: row</span>
           <span class="dot">↔</span>
@@ -651,62 +717,55 @@
         </button>
         <button class="menuItem" id="connectBtn" type="button">
           <span>connect to Pinterest board</span>
-          <span class="dot">P</span>
+          <span class="dot dot--pinterest">P</span>
         </button>
+
+        <div class="menuDivider"></div>
+
+        <div id="adminArea">
+          <button class="pill" id="adminToggle" type="button">
+            <span>admin sign in</span>
+            <span class="dot">🔑</span>
+          </button>
+          <div id="adminForm">
+            <input type="email" id="adminEmail" placeholder="Email" autocomplete="username" />
+            <input type="password" id="adminPassword" placeholder="Password" autocomplete="current-password" />
+            <button class="pill" id="adminSignInBtn" type="button">
+              <span>sign in</span>
+              <span class="dot">→</span>
+            </button>
+          </div>
+          <div id="adminSignedIn">
+            <span>🔑 signed in as admin</span>
+            <button id="adminSignOutBtn" type="button" class="unblockBtn">Sign out</button>
+          </div>
+        </div>
       </div>
     </div>
 
     <a class="pill glassBtn glassBtn--add" id="addLink" href="./add.html" title="Add a pin">
       <span>add a pin</span>
-      <img class="dot" src="./icons/add.svg" alt="" />
+      <img class="dot" src="./icons/add.svg?v=2" alt="" />
     </a>
 
     <button class="pill glassBtn glassBtn--lock" id="lockBtn" type="button" title="Lock / unlock editing">
       <span id="lockLabel">edit mode</span>
-      <img class="dot" id="lockDot" src="./icons/lock-open.svg" alt="" />
+      <img class="dot" id="lockDot" src="./icons/lock-open.svg?v=2" alt="" />
     </button>
 
     <button class="pill glassBtn glassBtn--fit" id="fitBtn" type="button" title="Fit to screen">
       <span>fit to screen</span>
-      <img class="dot" src="./icons/fit.svg" alt="" />
+      <img class="dot" src="./icons/fit.svg?v=2" alt="" />
     </button>
 
     <button class="pill glassBtn glassBtn--sort" id="sortBtn" type="button" title="Sort pins">
       <span>sort pins</span>
-      <img class="dot" src="./icons/sort.svg" alt="" />
+      <img class="dot" src="./icons/sort.svg?v=2" alt="" />
     </button>
     </div>
   </div>
 
-  <div id="toolbarPanel">
-    <div id="syncBadge"><span class="led"></span><span id="syncText">Connecting…</span></div>
-    <div id="multiPinningBadge">🔀 MultiPinning — someone else is on this board right now</div>
-    <div id="presenceBadge"><span>👀</span><span id="presenceLabel">1 online</span></div>
-    <div id="presenceList"></div>
-    <div id="blockedSection"></div>
-    <div id="status"></div>
-    <div id="usageLine"></div>
-    <button id="clearBtn" type="button" class="hidden">Clear board</button>
-
-    <div id="adminArea">
-      <button class="pill" id="adminToggle" type="button">
-        <span>admin sign in</span>
-        <span class="dot">🔑</span>
-      </button>
-      <div id="adminForm">
-        <input type="email" id="adminEmail" placeholder="Email" autocomplete="username" />
-        <input type="password" id="adminPassword" placeholder="Password" autocomplete="current-password" />
-        <button class="pill" id="adminSignInBtn" type="button">
-          <span>sign in</span>
-          <span class="dot">→</span>
-        </button>
-      </div>
-      <div id="adminSignedIn">
-        <span>🔑 signed in as admin</span>
-        <button id="adminSignOutBtn" type="button" class="unblockBtn">Sign out</button>
-      </div>
-    </div>
-  </div>
+  <div id="toolbarPanel"></div>
 </div>
 
 <script type="module">
@@ -805,7 +864,7 @@
     toolbarButtons.classList.toggle('collapsed', collapsed);
     toggleLabel.textContent = collapsed ? 'Menu' : 'Hide menu';
     toolbarToggle.classList.toggle('is-collapsed', collapsed);
-    toggleIcon.src = collapsed ? './icons/toggle-forward.svg' : './icons/toggle-back.svg';
+    toggleIcon.src = collapsed ? './icons/toggle-forward.svg?v=2' : './icons/toggle-back.svg?v=3';
     if (collapsed) setSettingsMenuOpen(false);
   }
   toolbarToggle.addEventListener('click', () => {
@@ -828,7 +887,7 @@
   function applyLocked() {
     viewport.classList.toggle('locked', locked);
     lockLabel.textContent = locked ? 'viewer mode' : 'edit mode';
-    lockDot.src = locked ? './icons/lock-closed.svg' : './icons/lock-open.svg';
+    lockDot.src = locked ? './icons/lock-closed.svg?v=2' : './icons/lock-open.svg?v=2';
     lockBtn.classList.toggle('is-locked', locked);
     if (locked) selectCard(null);
   }
@@ -871,7 +930,7 @@
   // control that used to sit below the toolbar as loose pills. ----
   function setSettingsMenuOpen(open) {
     settingsMenu.classList.toggle('open', open);
-    settingsDot.src = open ? './icons/settings-active.svg' : './icons/settings.svg';
+    settingsDot.src = open ? './icons/settings-active.svg?v=2' : './icons/settings.svg?v=2';
   }
   settingsBtn.addEventListener('click', (e) => {
     e.stopPropagation();
