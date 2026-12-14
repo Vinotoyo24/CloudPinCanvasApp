@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Add to Mood Board</title>
+<link rel="manifest" href="./manifest.json" />
+<meta name="theme-color" content="#5e17eb" />
+<link rel="icon" href="./icons/icon-192.png" />
+<link rel="apple-touch-icon" href="./icons/icon-192.png" />
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    background: #111318;
+    font-family: system-ui, sans-serif;
+    color: #eef2f5;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 28px 16px 40px;
+  }
+  h1 {
+    font-size: 19px;
+    margin: 8px 0 4px;
+  }
+  p.hint {
+    color: #9aa0ab;
+    font-size: 13px;
+    text-align: center;
+    max-width: 360px;
+    margin: 0 0 22px;
+    line-height: 1.4;
+  }
+  form {
+    width: 100%;
+    max-width: 380px;
+    display: flex;
+    gap: 8px;
+  }
+  input[type=text] {
+    flex: 1;
+    background: #1b1e26;
+    border: 1px solid #343945;
+    border-radius: 10px;
+    padding: 13px 14px;
+    color: #e6e8ec;
+    font-size: 15px;
+    min-width: 0;
+  }
+  button.add {
+    background: #e60023;
+    color: white;
+    border: none;
+    border-radius: 10px;
+    padding: 13px 20px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button.add:disabled { opacity: 0.6; }
+  #status {
+    width: 100%;
+    max-width: 380px;
+    font-size: 13px;
+    min-height: 18px;
+    margin-top: 12px;
+    color: #9aa0ab;
+  }
+  #status.error { color: #ffb4b4; }
+  #status.ok { color: #8fd19e; }
+
+  .recent {
+    width: 100%;
+    max-width: 380px;
+    margin-top: 30px;
+  }
+  .recent h2 {
+    font-size: 13px;
+    color: #9aa0ab;
+    font-weight: 600;
+    margin: 0 0 10px;
+  }
+  .recent-item {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    background: #1b1e26;
+    border-radius: 10px;
+    padding: 8px;
+    margin-bottom: 8px;
+  }
+  .recent-item img {
+    width: 44px;
+    height: 44px;
+    object-fit: cover;
+    border-radius: 6px;
+    background: #0c0d11;
+    flex-shrink: 0;
+  }
+  .recent-item .title {
+    font-size: 13px;
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  a.viewerLink {
+    display: inline-block;
+    margin-top: 26px;
+    color: #8fc1e6;
+    font-size: 13px;
+    text-decoration: none;
+  }
+</style>
+</head>
+<body>
+
+<h1>Add to Mood Board</h1>
+<p class="hint">Paste a Pinterest pin link (or any link). It's pushed straight to the shared board — open the viewer on your other device and it'll already be there.</p>
+
+<form id="addForm">
+  <input id="urlInput" type="text" placeholder="https://pin.it/..." autocomplete="off" inputmode="url" autocapitalize="off" autocorrect="off" />
+  <button class="add" id="addBtn" type="submit">Add</button>
+</form>
+<div id="status"></div>
+
+<div class="recent" id="recentWrap" style="display:none;">
+  <h2>Recently added</h2>
+  <div id="recentList"></div>
+</div>
+
+<a class="viewerLink" href="./viewer.html">Open the board viewer →</a>
+
+<script type="module">
+  import { ready, db } from './firebase-config.js';
+  import {
+    collection, addDoc, serverTimestamp, query, orderBy, limit, onSnapshot
+  } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+
+  const form = document.getElementById('addForm');
+  const input = document.getElementById('urlInput');
+  const addBtn = document.getElementById('addBtn');
+  const statusEl = document.getElementById('status');
+  const recentWrap = document.getElementById('recentWrap');
+  const recentList = document.getElementById('recentList');
+
+  function setStatus(msg, kind) {
+    statusEl.textContent = msg || '';
+    statusEl.classList.toggle('error', kind === 'error');
+    statusEl.classList.toggle('ok', kind === 'ok');
+  }
+
+  // When this page is opened via the OS share sheet (Android "Share to Add
+  // to Mood Board" from the Pinterest app, etc.), Chrome's share_target
+  // redirects here with the shared title/text/url as query params (see
+  // manifest.json). Apps vary in which field they actually use — some put
+  // the link in `url`, many Android apps put it in `text` (sometimes with
+  // extra words around it) — so pull the first http(s) link out of
+  // whichever fields are present and prefill the input with it.
+  (function prefillFromShare() {
+    const params = new URLSearchParams(window.location.search);
+    const combined = [
+      params.get('shared_url'),
+      params.get('shared_text'),
+      params.get('shared_title')
+    ].filter(Boolean).join(' ');
+    if (!combined) return;
+
+    const match = combined.match(/https?:\/\/\S+/i);
+    const link = match ? match[0] : combined.trim();
+    if (!link) return;
+
+    input.value = link;
+    setStatus('Link received from share — tap Add to confirm.', 'ok');
+
+    // clean the query string out of the address bar so a refresh doesn't
+    // keep re-triggering this
+    window.history.replaceState({}, '', window.location.pathname);
+  })();
+
+  // NOTE: microlink's authenticated (pro.microlink.io + x-api-key) endpoint
+  // is meant to be called from a backend, not directly from a browser page
+  // like this one — their own docs warn against attaching the key in
+  // client-side code, and in practice the request gets blocked before it
+  // even reaches their server (quota stayed at 0 when this was tried).
+  // Back to the free, unauthenticated endpoint, which is the one actually
+  // built for direct browser use. Lower quota (~5/day, shared), but it
+  // works reliably without a backend of our own.
+  async function fetchPreview(url, attempt = 1) {
+    const endpoint = `https://api.microlink.io/?url=${encodeURIComponent(url)}&palette=false`;
+    const res = await fetch(endpoint);
+    if (res.status === 429) {
+      if (attempt < 2) {
+        setStatus('Preview service is busy — retrying in a few seconds…');
+        await new Promise((r) => setTimeout(r, 2500));
+        return fetchPreview(url, attempt + 1);
+      }
+      throw new Error('Preview service is rate-limited right now (too many requests). Wait a bit and try again, or add this link anyway below.');
+    }
+    if (!res.ok) throw new Error(`Preview service returned ${res.status}`);
+    const json = await res.json();
+    if (json.status !== 'success' || !json.data) {
+      throw new Error('Could not read a preview for that link.');
+    }
+    return {
+      title: json.data.title || json.data.publisher || url,
+      image: (json.data.image && json.data.image.url) || (json.data.logo && json.data.logo.url) || ''
+    };
+  }
+
+  // the add page doesn't know where the viewer's camera currently is (it's
+  // a different device), so new pins just scatter loosely near the origin
+  // — easy enough to drag into place once you're looking at the board.
+  // The scatter deliberately starts well to the right of x=0: the
+  // viewer's toolbar sits fixed in the top-left corner of the canvas, so
+  // a pin landing underneath it would be stuck (visually hidden and
+  // unreachable to drag) until the toolbar was collapsed or the canvas
+  // panned — starting past that corner avoids the problem entirely.
+  function randomScatter() {
+    return {
+      x: Math.round(340 + Math.random() * 900),
+      y: Math.round(60 + Math.random() * 700)
+    };
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const url = input.value.trim();
+    if (!url) return;
+
+    let normalized = url;
+    if (!/^https?:\/\//i.test(normalized)) normalized = 'https://' + normalized;
+
+    addBtn.disabled = true;
+    setStatus('Fetching preview…');
+
+    try {
+      await ready; // make sure we're signed in before writing to Firestore
+
+      // The preview service (microlink) is a free third-party API and can
+      // be rate-limited for stretches at a time, independent of how long
+      // you wait between tries. Don't let that block saving the link
+      // itself — fall back to adding it with a placeholder, which can
+      // always be fixed up later from the viewer.
+      let preview;
+      try {
+        preview = await fetchPreview(normalized);
+      } catch (previewErr) {
+        console.warn('Preview fetch failed, offering fallback:', previewErr);
+        const wantsFallback = confirm(
+          (previewErr.message || 'Could not fetch a preview for that link.') +
+          '\n\nAdd it anyway without a preview image? You can fix the image later from the viewer.'
+        );
+        if (!wantsFallback) {
+          setStatus(previewErr.message || 'Not added.', 'error');
+          addBtn.disabled = false;
+          return;
+        }
+        preview = { title: normalized, image: '' };
+      }
+
+      let image = preview.image;
+      if (!image) {
+        const manualImage = prompt('No image was found automatically. Paste a direct image URL to use instead (or Cancel to skip):');
+        image = manualImage ? manualImage.trim() : '';
+      }
+
+      const pos = randomScatter();
+      await addDoc(collection(db, 'pins'), {
+        url: normalized,
+        title: preview.title,
+        image,
+        x: pos.x,
+        y: pos.y,
+        width: 260,
+        height: 190,
+        expanded: false,
+        createdAt: serverTimestamp()
+      });
+
+      setStatus('Added — it’ll show up on the viewer right away.', 'ok');
+      input.value = '';
+    } catch (err) {
+      console.error(err);
+      setStatus(err.message || 'Failed to add that link.', 'error');
+    } finally {
+      addBtn.disabled = false;
+    }
+  });
+
+  // a little feedback beyond "Added." — shows the last few things you've
+  // sent, without needing to open the full viewer just to confirm it worked
+  ready.then(() => {
+    const recentQuery = query(collection(db, 'pins'), orderBy('createdAt', 'desc'), limit(5));
+    onSnapshot(recentQuery, (snap) => {
+      if (snap.empty) {
+        recentWrap.style.display = 'none';
+        return;
+      }
+      recentWrap.style.display = '';
+      recentList.innerHTML = '';
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const item = document.createElement('div');
+        item.className = 'recent-item';
+        const img = document.createElement('img');
+        img.src = d.image || '';
+        img.alt = '';
+        item.appendChild(img);
+        const title = document.createElement('div');
+        title.className = 'title';
+        title.textContent = d.title || '(untitled)';
+        item.appendChild(title);
+        recentList.appendChild(item);
+      });
+    }, (err) => {
+      console.warn('Recent list listener failed (non-fatal):', err);
+    });
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,1083 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Mood Board Viewer</title>
+<link rel="icon" href="./icons/icon-192.png" />
+<style>
+  * { box-sizing: border-box; }
+
+  :root {
+    --bg: #111318;
+    --grid-line: rgba(255,255,255,0.07);
+    --card-bg: #1b1e26;
+    --card-title: #e6e8ec;
+    --card-sub: #9aa0ab;
+  }
+  html[data-theme="light"] {
+    --bg: #eef1f4;
+    --grid-line: rgba(0,0,0,0.09);
+    --card-bg: #ffffff;
+    --card-title: #20242b;
+    --card-sub: #5b6470;
+  }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    overflow: hidden;
+    font-family: system-ui, sans-serif;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+  }
+
+  #viewport {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    cursor: grab;
+    touch-action: none;
+  }
+  #viewport.panning { cursor: grabbing; }
+  #viewport.drag-over { outline: 3px dashed #e60023; outline-offset: -3px; }
+
+  #grid {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+
+  #world {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+  }
+
+  .card {
+    position: absolute;
+    background: var(--card-bg);
+    border-radius: 12px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.4);
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+  }
+  .card.dragging { cursor: grabbing; z-index: 50; }
+  .card.selected {
+    outline: 2px dashed #3b82f6;
+    outline-offset: 6px;
+    z-index: 40;
+  }
+  .card .imgwrap {
+    overflow: hidden;
+    border-radius: 12px;
+  }
+  .card.expanded .imgwrap {
+    border-radius: 12px 12px 0 0;
+  }
+  .card img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    background: #0c0d11;
+    object-fit: cover;
+    /* iOS treats a bare <img> as draggable/"callout-able" on its own,
+       which hijacks the same touch gesture our pointer-based card drag
+       needs — this is the main reason pins couldn't be moved on iPad */
+    -webkit-user-drag: none;
+    -webkit-touch-callout: none;
+  }
+  .card .imgwrap.broken {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #1a1c22;
+  }
+  .card .imgwrap.broken img { display: none; }
+  .card .imgwrap.broken::after {
+    content: '⚠ image unavailable';
+    color: #9aa0ab;
+    font-size: 11px;
+    text-align: center;
+    padding: 0 10px;
+  }
+  .card .meta {
+    display: none;
+    padding: 10px 12px 12px;
+  }
+  .card.expanded .meta {
+    display: block;
+  }
+  .card .title {
+    color: var(--card-title);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    max-height: 2.6em;
+    overflow: hidden;
+  }
+  .card a.source {
+    display: block;
+    margin-top: 6px;
+    color: var(--card-sub);
+    font-size: 11px;
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .card .dropdownToggle {
+    position: absolute;
+    left: 50%;
+    bottom: 6px;
+    transform: translateX(-50%);
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: rgba(0,0,0,0.55);
+    color: #fff;
+    border: none;
+    font-size: 11px;
+    line-height: 22px;
+    text-align: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s;
+    z-index: 2;
+  }
+  .card:hover .dropdownToggle,
+  .card.expanded .dropdownToggle,
+  .card.selected .dropdownToggle {
+    opacity: 1;
+  }
+  .card .remove {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: rgba(0,0,0,0.55);
+    color: #fff;
+    border: none;
+    font-size: 14px;
+    line-height: 22px;
+    text-align: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s;
+    z-index: 2;
+  }
+  .card:hover .remove,
+  .card.selected .remove { opacity: 1; }
+
+  .handle {
+    position: absolute;
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 41;
+    touch-action: none;
+  }
+  .handle::after {
+    content: '';
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #8fa7b3;
+    border: 2px solid #3b82f6;
+    pointer-events: none;
+  }
+  .handle.tl { top: -14px; left: -14px; cursor: nwse-resize; }
+  .handle.tr { top: -14px; right: -14px; cursor: nesw-resize; }
+  .handle.bl { bottom: -14px; left: -14px; cursor: nesw-resize; }
+  .handle.br { bottom: -14px; right: -14px; cursor: nwse-resize; }
+
+  #toolbarWrap {
+    position: absolute;
+    top: 16px;
+    left: 16px;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    /* never wider than the viewport minus margins — on a narrow iPad
+       split-view this is what stops the toolbar from eating the whole
+       screen and hiding every pin underneath it */
+    width: min(280px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+  }
+
+  /* a small always-visible toggle, so the full panel (pills, status,
+     help text) can be tucked away to free up the canvas — the main fix
+     for "too many tabs/buttons on screen" on a skinny window */
+  #toolbarToggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    align-self: flex-start;
+    background: #5b7c8d;
+    color: #eef2f5;
+    border: none;
+    border-radius: 999px;
+    padding: 8px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  #toolbarToggle .led {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #6b7280;
+    flex-shrink: 0;
+  }
+  #toolbarToggle .led.live { background: #4ade80; }
+  #toolbarToggle .led.error { background: #ef4444; }
+
+  #toolbarPanel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  #toolbarPanel.collapsed { display: none; }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: #5b7c8d;
+    color: #eef2f5;
+    border: none;
+    border-radius: 999px;
+    padding: 10px 10px 10px 18px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    width: fit-content;
+    text-decoration: none;
+  }
+  .pill .dot {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: #e60023;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-size: 14px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  #status {
+    font-size: 12px;
+    min-height: 16px;
+    color: #eef2f5;
+    padding: 0 4px;
+  }
+  #status.error { color: #ffb4b4; }
+
+  #clearBtn {
+    background: transparent;
+    border: 1px solid #5b7c8d;
+    color: #9aa0ab;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    width: fit-content;
+  }
+
+  #helpText {
+    font-size: 11px;
+    color: #9aa0ab;
+    padding: 0 4px;
+  }
+
+  #syncBadge {
+    font-size: 11px;
+    color: #9aa0ab;
+    padding: 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  #syncBadge .led {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #6b7280;
+    flex-shrink: 0;
+  }
+  #syncBadge.live .led { background: #4ade80; }
+  #syncBadge.error .led { background: #ef4444; }
+</style>
+</head>
+<body>
+
+<div id="viewport">
+  <div id="grid"></div>
+  <div id="world"></div>
+</div>
+
+<div id="toolbarWrap">
+  <button id="toolbarToggle" type="button">
+    <span class="led" id="toggleLed"></span>
+    <span id="toggleLabel">Menu</span>
+  </button>
+
+  <div id="toolbarPanel">
+    <button class="pill" id="connectBtn" type="button">
+      <span>connect to</span>
+      <span class="dot">P</span>
+    </button>
+
+    <button class="pill" id="themeBtn" type="button">
+      <span id="themeLabel">dark mode</span>
+      <span class="dot" id="themeDot">🌙</span>
+    </button>
+
+    <button class="pill" id="fitBtn" type="button">
+      <span>fit to screen</span>
+      <span class="dot">⤢</span>
+    </button>
+
+    <a class="pill" id="addLink" href="./add.html">
+      <span>add a pin</span>
+      <span class="dot">+</span>
+    </a>
+
+    <div id="syncBadge"><span class="led"></span><span id="syncText">Connecting…</span></div>
+    <div id="status"></div>
+    <button id="clearBtn" type="button">Clear board</button>
+    <div id="helpText">Scroll or pinch to zoom · drag background to pan · tap a card to select, drag its corners to resize · drag an image in from another window to drop it on the board</div>
+  </div>
+</div>
+
+<script type="module">
+  import { ready, db } from './firebase-config.js';
+  import {
+    collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot, getDocs, writeBatch, serverTimestamp
+  } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+
+  const DEFAULT_WIDTH = 260;
+  const DEFAULT_HEIGHT = 190;
+  const MIN_SIZE = 90;
+  const GRID_BASE = 40;
+  const MIN_SCALE = 0.2;
+  const MAX_SCALE = 3;
+
+  const viewport = document.getElementById('viewport');
+  const grid = document.getElementById('grid');
+  const world = document.getElementById('world');
+  const statusEl = document.getElementById('status');
+  const clearBtn = document.getElementById('clearBtn');
+  const connectBtn = document.getElementById('connectBtn');
+  const themeBtn = document.getElementById('themeBtn');
+  const themeLabel = document.getElementById('themeLabel');
+  const themeDot = document.getElementById('themeDot');
+  const fitBtn = document.getElementById('fitBtn');
+  const syncBadge = document.getElementById('syncBadge');
+  const syncText = document.getElementById('syncText');
+  const toolbarWrap = document.getElementById('toolbarWrap');
+  const toolbarToggle = document.getElementById('toolbarToggle');
+  const toolbarPanel = document.getElementById('toolbarPanel');
+  const toggleLed = document.getElementById('toggleLed');
+  const toggleLabel = document.getElementById('toggleLabel');
+
+  // ---- view-only local state: where you're panned to, your theme, and
+  // whether the toolbar panel is tucked away. These are per-device
+  // conveniences, not board data, so they stay in localStorage rather
+  // than syncing through Firestore. ----
+  let transform = { x: 0, y: 0, scale: 1 };
+  let selectedId = null;
+
+  // the toolbar starts collapsed on a narrow screen (an iPad in a skinny
+  // split-view, or a phone) so it doesn't eat most of the visible canvas —
+  // but once you've toggled it yourself, your choice sticks on reload.
+  function loadToolbarCollapsed() {
+    try {
+      const raw = localStorage.getItem('mood-viewer-toolbar-collapsed');
+      if (raw !== null) return raw === '1';
+    } catch { /* ignore */ }
+    return window.matchMedia('(max-width: 600px)').matches;
+  }
+  function saveToolbarCollapsed(collapsed) {
+    try { localStorage.setItem('mood-viewer-toolbar-collapsed', collapsed ? '1' : '0'); } catch { /* ignore */ }
+  }
+  function setToolbarCollapsed(collapsed) {
+    toolbarPanel.classList.toggle('collapsed', collapsed);
+    toggleLabel.textContent = collapsed ? 'Menu' : 'Hide menu';
+  }
+  toolbarToggle.addEventListener('click', () => {
+    const collapsed = !toolbarPanel.classList.contains('collapsed');
+    setToolbarCollapsed(collapsed);
+    saveToolbarCollapsed(collapsed);
+  });
+
+  function loadTransform() {
+    try {
+      const raw = localStorage.getItem('mood-viewer-transform');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.scale === 'number') transform = parsed;
+      }
+    } catch { /* ignore */ }
+  }
+  function saveTransform() {
+    try { localStorage.setItem('mood-viewer-transform', JSON.stringify(transform)); } catch { /* ignore */ }
+  }
+
+  function applyTheme(name) {
+    document.documentElement.dataset.theme = name;
+    themeLabel.textContent = name === 'dark' ? 'dark mode' : 'light mode';
+    themeDot.textContent = name === 'dark' ? '🌙' : '☀️';
+    themeDot.style.background = name === 'dark' ? '#2b3340' : '#f4c95d';
+    themeDot.style.color = name === 'dark' ? '#eef2f5' : '#3a2e00';
+  }
+  function loadTheme() {
+    try { return localStorage.getItem('mood-viewer-theme') === 'light' ? 'light' : 'dark'; }
+    catch { return 'dark'; }
+  }
+  function saveTheme(name) {
+    try { localStorage.setItem('mood-viewer-theme', name); } catch { /* ignore */ }
+  }
+  themeBtn.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    applyTheme(next);
+    saveTheme(next);
+  });
+
+  connectBtn.addEventListener('click', () => {
+    setStatus('Full Pinterest account connection lives in the main Pin Canvas app — pins here come from the "add a pin" page.');
+  });
+
+  function setStatus(msg, isError) {
+    statusEl.textContent = msg || '';
+    statusEl.classList.toggle('error', Boolean(isError));
+  }
+
+  function applyWorldTransform() {
+    world.style.transform = `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`;
+    const size = GRID_BASE * transform.scale;
+    grid.style.backgroundSize = `${size}px ${size}px`;
+    grid.style.backgroundPosition = `${transform.x}px ${transform.y}px`;
+  }
+
+  // Zooms/pans so every current pin is visible at once — handy after
+  // adding pins from your phone (which scatters them near a fixed spot,
+  // not wherever you're currently looking) or whenever you've panned off
+  // somewhere and lost track of the board.
+  function fitToScreen() {
+    if (cardEls.size === 0) {
+      setStatus('No pins to fit yet — add one first.');
+      return;
+    }
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    cardEls.forEach(({ card }) => {
+      minX = Math.min(minX, card.x);
+      minY = Math.min(minY, card.y);
+      maxX = Math.max(maxX, card.x + card.width);
+      maxY = Math.max(maxY, card.y + card.height);
+    });
+
+    const rect = viewport.getBoundingClientRect();
+    const PADDING = 60; // screen-px breathing room around the fitted pins
+
+    // The toolbar floats fixed over the top-left corner of the canvas. If
+    // fitted pins land centered in the full viewport, some can end up
+    // hidden underneath it (same issue randomScatter() avoids for new
+    // pins). Reserve its on-screen footprint as dead space so the fit
+    // region is whatever's left — the toggle pill alone when collapsed,
+    // the whole panel when expanded.
+    const toolbarRect = toolbarWrap.getBoundingClientRect();
+    const reservedLeft = Math.max(0, (toolbarRect.right - rect.left) + 16);
+    const reservedTop = toolbarPanel.classList.contains('collapsed')
+      ? Math.max(0, (toolbarRect.bottom - rect.top) + 16)
+      : 0; // expanded panel is reserved by width alone (spans near-full height already)
+
+    const fitLeft = Math.min(reservedLeft, rect.width * 0.6);
+    const fitTop = Math.min(reservedTop, rect.height * 0.3);
+    const fitW = Math.max(rect.width - fitLeft, 40);
+    const fitH = Math.max(rect.height - fitTop, 40);
+
+    const bboxW = Math.max(maxX - minX, 1);
+    const bboxH = Math.max(maxY - minY, 1);
+    const availW = Math.max(fitW - PADDING * 2, 40);
+    const availH = Math.max(fitH - PADDING * 2, 40);
+
+    let scale = Math.min(availW / bboxW, availH / bboxH);
+    scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale));
+
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+
+    transform.scale = scale;
+    transform.x = fitLeft + fitW / 2 - centerX * scale;
+    transform.y = fitTop + fitH / 2 - centerY * scale;
+
+    applyWorldTransform();
+    saveTransform();
+  }
+  fitBtn.addEventListener('click', fitToScreen);
+
+  function selectCard(id) {
+    selectedId = id;
+    document.querySelectorAll('.card').forEach((el) => {
+      el.classList.toggle('selected', el.dataset.id === id);
+      const handles = el.querySelector('.handles');
+      if (handles) handles.style.display = el.dataset.id === id ? '' : 'none';
+    });
+  }
+
+  // ---- Firestore-backed cards ----
+  // cardEls: id -> { el, card, imgWrap, dropdownToggle, locallyActive }
+  // `card` is a local mutable mirror of the Firestore doc, used the same
+  // way the standalone tool's drag/resize math always worked — the only
+  // difference is where it gets persisted at the end of a gesture.
+  const cardEls = new Map();
+
+  function pinRef(id) {
+    return doc(db, 'pins', id);
+  }
+
+  function createCardEl(id, data) {
+    const card = {
+      id,
+      url: data.url,
+      title: data.title,
+      image: data.image,
+      x: data.x || 0,
+      y: data.y || 0,
+      width: data.width || DEFAULT_WIDTH,
+      height: data.height || DEFAULT_HEIGHT,
+      expanded: Boolean(data.expanded)
+    };
+
+    const el = document.createElement('div');
+    el.className = 'card' + (card.expanded ? ' expanded' : '');
+    el.style.left = card.x + 'px';
+    el.style.top = card.y + 'px';
+    el.style.width = card.width + 'px';
+    el.dataset.id = id;
+
+    const imgWrap = document.createElement('div');
+    imgWrap.className = 'imgwrap';
+    imgWrap.style.height = card.height + 'px';
+    const img = document.createElement('img');
+    img.alt = card.title || '';
+    img.draggable = false;
+    // NOTE: deliberately no loading="lazy" here — cards live inside a
+    // CSS-transformed (panned/scaled) container, and browsers can
+    // mis-judge which lazily-loaded images are "in view" through a
+    // transform, so some pins would just never trigger their own load.
+    // Eager loading costs a bit more bandwidth up front but means every
+    // pin actually appears.
+    img.onerror = () => imgWrap.classList.add('broken');
+    // A pin with no image at all (added while the preview service was
+    // down) has no URL to load. Setting img.src = '' is its own bug: an
+    // empty src makes the browser re-request the current page as an
+    // "image", which doesn't error cleanly. Skip the request and go
+    // straight to the broken-placeholder state instead.
+    if (card.image) {
+      img.src = card.image;
+    } else {
+      imgWrap.classList.add('broken');
+    }
+    imgWrap.appendChild(img);
+    el.appendChild(imgWrap);
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const title = document.createElement('div');
+    title.className = 'title';
+    title.textContent = card.title || '(untitled)';
+    meta.appendChild(title);
+    const link = document.createElement('a');
+    link.className = 'source';
+    link.href = card.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = card.url;
+    meta.appendChild(link);
+    el.appendChild(meta);
+
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'remove';
+    removeBtn.type = 'button';
+    removeBtn.textContent = '✕';
+    removeBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    removeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteDoc(pinRef(id)).catch((err) => setStatus('Could not remove: ' + err.message, true));
+    });
+    el.appendChild(removeBtn);
+
+    const dropdownToggle = document.createElement('button');
+    dropdownToggle.className = 'dropdownToggle';
+    dropdownToggle.type = 'button';
+    dropdownToggle.textContent = card.expanded ? '▲' : '▼';
+    dropdownToggle.style.top = (card.height - 11) + 'px';
+    dropdownToggle.addEventListener('pointerdown', (e) => e.stopPropagation());
+    dropdownToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      card.expanded = !card.expanded;
+      el.classList.toggle('expanded', card.expanded);
+      dropdownToggle.textContent = card.expanded ? '▲' : '▼';
+      updateDoc(pinRef(id), { expanded: card.expanded }).catch((err) => setStatus('Could not sync: ' + err.message, true));
+    });
+    el.appendChild(dropdownToggle);
+
+    const entry = { el, card, imgWrap, dropdownToggle, locallyActive: false };
+
+    const handles = document.createElement('div');
+    handles.className = 'handles';
+    handles.style.display = selectedId === id ? '' : 'none';
+    ['tl', 'tr', 'bl', 'br'].forEach((corner) => {
+      const h = document.createElement('div');
+      h.className = 'handle ' + corner;
+      makeHandleResizable(h, corner, id, entry);
+      handles.appendChild(h);
+    });
+    el.appendChild(handles);
+
+    makeCardDraggable(el, id, entry);
+    world.appendChild(el);
+    cardEls.set(id, entry);
+  }
+
+  function updateCardEl(id, data) {
+    const entry = cardEls.get(id);
+    if (!entry) return;
+    // a drag/resize in progress locally always wins until it ends — the
+    // snapshot update that round-trips our own write will just confirm
+    // what we already applied, so skipping geometry here is harmless.
+    if (entry.locallyActive) return;
+
+    const { el, card, imgWrap, dropdownToggle } = entry;
+    card.x = data.x || 0;
+    card.y = data.y || 0;
+    card.width = data.width || DEFAULT_WIDTH;
+    card.height = data.height || DEFAULT_HEIGHT;
+    card.expanded = Boolean(data.expanded);
+    card.title = data.title;
+    card.image = data.image;
+    card.url = data.url;
+
+    el.style.left = card.x + 'px';
+    el.style.top = card.y + 'px';
+    el.style.width = card.width + 'px';
+    imgWrap.style.height = card.height + 'px';
+    dropdownToggle.style.top = (card.height - 11) + 'px';
+    dropdownToggle.textContent = card.expanded ? '▲' : '▼';
+    el.classList.toggle('expanded', card.expanded);
+
+    const img = imgWrap.querySelector('img');
+    if (img && img.src !== card.image) {
+      imgWrap.classList.remove('broken');
+      if (card.image) {
+        img.src = card.image;
+      } else {
+        img.removeAttribute('src');
+        imgWrap.classList.add('broken');
+      }
+    }
+    const titleEl = el.querySelector('.title');
+    if (titleEl) titleEl.textContent = card.title || '(untitled)';
+    const linkEl = el.querySelector('a.source');
+    if (linkEl) { linkEl.href = card.url; linkEl.textContent = card.url; }
+  }
+
+  function removeCardEl(id) {
+    const entry = cardEls.get(id);
+    if (!entry) return;
+    entry.el.remove();
+    cardEls.delete(id);
+    if (selectedId === id) selectCard(null);
+  }
+
+  function syncCards(querySnapshot) {
+    const incomingIds = new Set();
+    querySnapshot.forEach((docSnap) => {
+      const id = docSnap.id;
+      incomingIds.add(id);
+      if (cardEls.has(id)) {
+        updateCardEl(id, docSnap.data());
+      } else {
+        createCardEl(id, docSnap.data());
+      }
+    });
+    for (const id of Array.from(cardEls.keys())) {
+      if (!incomingIds.has(id)) removeCardEl(id);
+    }
+  }
+
+  clearBtn.addEventListener('click', async () => {
+    if (cardEls.size === 0) return;
+    if (!confirm('Clear all pins from the shared board? This removes them for every device.')) return;
+    try {
+      const snap = await getDocs(collection(db, 'pins'));
+      const batch = writeBatch(db);
+      snap.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    } catch (err) {
+      setStatus('Could not clear the board: ' + err.message, true);
+    }
+  });
+
+  // ---- pan (drag background) + pinch-to-zoom (touch) ----
+  const viewportPointers = new Map();
+  let isPanning = false;
+  let panPointerId = null;
+  let panStart = { x: 0, y: 0 };
+  let originStart = { x: 0, y: 0 };
+
+  let isPinching = false;
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  let pinchStartMid = { x: 0, y: 0 };
+  let pinchStartOrigin = { x: 0, y: 0 };
+
+  function pointerDistance(p1, p2) { return Math.hypot(p1.x - p2.x, p1.y - p2.y); }
+  function pointerMidpoint(p1, p2) { return { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 }; }
+
+  viewport.addEventListener('pointerdown', (e) => {
+    if (e.target !== viewport && e.target !== world && e.target !== grid) return;
+    viewport.setPointerCapture(e.pointerId);
+    viewportPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (viewportPointers.size === 1) {
+      selectCard(null);
+      isPanning = true;
+      panPointerId = e.pointerId;
+      viewport.classList.add('panning');
+      panStart = { x: e.clientX, y: e.clientY };
+      originStart = { x: transform.x, y: transform.y };
+    } else if (viewportPointers.size === 2) {
+      isPanning = false;
+      viewport.classList.remove('panning');
+      isPinching = true;
+      const pts = Array.from(viewportPointers.values());
+      const rect = viewport.getBoundingClientRect();
+      pinchStartDist = pointerDistance(pts[0], pts[1]);
+      pinchStartScale = transform.scale;
+      const mid = pointerMidpoint(pts[0], pts[1]);
+      pinchStartMid = { x: mid.x - rect.left, y: mid.y - rect.top };
+      pinchStartOrigin = { x: transform.x, y: transform.y };
+    }
+  });
+
+  viewport.addEventListener('pointermove', (e) => {
+    if (!viewportPointers.has(e.pointerId)) return;
+    viewportPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (isPinching && viewportPointers.size >= 2) {
+      const pts = Array.from(viewportPointers.values()).slice(0, 2);
+      const newDist = pointerDistance(pts[0], pts[1]);
+      if (pinchStartDist > 0) {
+        let newScale = pinchStartScale * (newDist / pinchStartDist);
+        newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, newScale));
+        const worldPoint = {
+          x: (pinchStartMid.x - pinchStartOrigin.x) / pinchStartScale,
+          y: (pinchStartMid.y - pinchStartOrigin.y) / pinchStartScale
+        };
+        transform.scale = newScale;
+        transform.x = pinchStartMid.x - worldPoint.x * newScale;
+        transform.y = pinchStartMid.y - worldPoint.y * newScale;
+        applyWorldTransform();
+      }
+      return;
+    }
+
+    if (isPanning && e.pointerId === panPointerId) {
+      transform.x = originStart.x + (e.clientX - panStart.x);
+      transform.y = originStart.y + (e.clientY - panStart.y);
+      applyWorldTransform();
+    }
+  });
+
+  function endViewportPointer(e) {
+    if (!viewportPointers.has(e.pointerId)) return;
+    viewportPointers.delete(e.pointerId);
+    if (viewportPointers.size < 2 && isPinching) {
+      isPinching = false;
+      saveTransform();
+    }
+    if (e.pointerId === panPointerId && isPanning) {
+      isPanning = false;
+      panPointerId = null;
+      viewport.classList.remove('panning');
+      saveTransform();
+    }
+  }
+  viewport.addEventListener('pointerup', endViewportPointer);
+  viewport.addEventListener('pointercancel', endViewportPointer);
+
+  // ---- drag an image in from elsewhere (e.g. Pinterest open in a Split
+  // View window next to this one on iPad) straight onto the board ----
+  // Dragging an <img> out of a webpage hands the browser a URL (as
+  // text/uri-list, and usually an <img> tag inside text/html too), not an
+  // actual file — so this reads the dropped URL rather than a Blob. A
+  // genuine local file drag (e.g. from the Photos app) is handled too,
+  // read straight into a data URL.
+  function extractDroppedImageUrl(dt) {
+    const uriList = dt.getData('text/uri-list');
+    if (uriList) {
+      const first = uriList.split('\n').map((s) => s.trim()).find((s) => s && !s.startsWith('#'));
+      if (first) return first;
+    }
+    const html = dt.getData('text/html');
+    if (html) {
+      const match = html.match(/<img[^>]+src=["']([^"']+)["']/i);
+      if (match) return match[1];
+    }
+    const text = dt.getData('text/plain');
+    if (text && /^https?:\/\//i.test(text.trim())) return text.trim();
+    return null;
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function addPinAt(image, title, worldX, worldY) {
+    await ready;
+    await addDoc(collection(db, 'pins'), {
+      url: image,
+      title: title || 'Dropped image',
+      image,
+      x: Math.round(worldX - DEFAULT_WIDTH / 2),
+      y: Math.round(worldY - DEFAULT_HEIGHT / 2),
+      width: DEFAULT_WIDTH,
+      height: DEFAULT_HEIGHT,
+      expanded: false,
+      createdAt: serverTimestamp()
+    });
+  }
+
+  viewport.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    viewport.classList.add('drag-over');
+  });
+  viewport.addEventListener('dragleave', (e) => {
+    if (e.target === viewport) viewport.classList.remove('drag-over');
+  });
+  viewport.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    viewport.classList.remove('drag-over');
+
+    const rect = viewport.getBoundingClientRect();
+    const screenX = e.clientX - rect.left;
+    const screenY = e.clientY - rect.top;
+    const worldX = (screenX - transform.x) / transform.scale;
+    const worldY = (screenY - transform.y) / transform.scale;
+
+    try {
+      const file = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file && file.type.startsWith('image/')) {
+        const dataUrl = await readFileAsDataUrl(file);
+        await addPinAt(dataUrl, file.name, worldX, worldY);
+        setStatus('Added dropped image.');
+        return;
+      }
+      const url = extractDroppedImageUrl(e.dataTransfer);
+      if (!url) {
+        setStatus('Could not read an image from that — try dragging the image itself.', true);
+        return;
+      }
+      await addPinAt(url, 'Dropped image', worldX, worldY);
+      setStatus('Added dropped image.');
+    } catch (err) {
+      console.error(err);
+      setStatus('Failed to add the dropped image.', true);
+    }
+  });
+
+  viewport.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const rect = viewport.getBoundingClientRect();
+    const pointer = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const worldPoint = {
+      x: (pointer.x - transform.x) / transform.scale,
+      y: (pointer.y - transform.y) / transform.scale
+    };
+    const direction = e.deltaY > 0 ? -1 : 1;
+    const scaleBy = 1.08;
+    let newScale = direction > 0 ? transform.scale * scaleBy : transform.scale / scaleBy;
+    newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, newScale));
+    transform.scale = newScale;
+    transform.x = pointer.x - worldPoint.x * newScale;
+    transform.y = pointer.y - worldPoint.y * newScale;
+    applyWorldTransform();
+    saveTransform();
+  }, { passive: false });
+
+  // ---- drag individual cards (move) ----
+  function makeCardDraggable(el, id, entry) {
+    let dragging = false;
+    let moved = false;
+    let pointerId = null;
+    let start = { x: 0, y: 0 };
+    let cardStart = { x: 0, y: 0 };
+
+    el.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (e.target.closest('.remove') || e.target.closest('a') || e.target.closest('.handle') || e.target.closest('.dropdownToggle')) return;
+      selectCard(id);
+      dragging = true;
+      moved = false;
+      entry.locallyActive = true;
+      pointerId = e.pointerId;
+      el.classList.add('dragging');
+      el.setPointerCapture(e.pointerId);
+      start = { x: e.clientX, y: e.clientY };
+      cardStart = { x: entry.card.x, y: entry.card.y };
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      if (!dragging || e.pointerId !== pointerId) return;
+      const dx = (e.clientX - start.x) / transform.scale;
+      const dy = (e.clientY - start.y) / transform.scale;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+      entry.card.x = cardStart.x + dx;
+      entry.card.y = cardStart.y + dy;
+      el.style.left = entry.card.x + 'px';
+      el.style.top = entry.card.y + 'px';
+    });
+
+    function endDrag(e) {
+      if (dragging && e.pointerId === pointerId) {
+        dragging = false;
+        el.classList.remove('dragging');
+        entry.locallyActive = false;
+        if (moved) {
+          updateDoc(pinRef(id), { x: entry.card.x, y: entry.card.y })
+            .catch((err) => setStatus('Could not sync move: ' + err.message, true));
+        }
+      }
+    }
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+  }
+
+  // ---- resize via corner handles ----
+  function makeHandleResizable(handleEl, corner, id, entry) {
+    let resizing = false;
+    let pointerId = null;
+    let start = { x: 0, y: 0 };
+    let startBox = { x: 0, y: 0, width: 0, height: 0 };
+
+    handleEl.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      resizing = true;
+      entry.locallyActive = true;
+      pointerId = e.pointerId;
+      handleEl.setPointerCapture(e.pointerId);
+      start = { x: e.clientX, y: e.clientY };
+      startBox = { x: entry.card.x, y: entry.card.y, width: entry.card.width, height: entry.card.height };
+    });
+
+    handleEl.addEventListener('pointermove', (e) => {
+      if (!resizing || e.pointerId !== pointerId) return;
+      const dx = (e.clientX - start.x) / transform.scale;
+      const dy = (e.clientY - start.y) / transform.scale;
+
+      let { x, y, width, height } = startBox;
+      if (corner.includes('r')) width = startBox.width + dx;
+      if (corner.includes('l')) { width = startBox.width - dx; x = startBox.x + dx; }
+      if (corner.includes('b')) height = startBox.height + dy;
+      if (corner.includes('t')) { height = startBox.height - dy; y = startBox.y + dy; }
+
+      width = Math.max(MIN_SIZE, width);
+      height = Math.max(MIN_SIZE, height);
+
+      entry.card.x = x;
+      entry.card.y = y;
+      entry.card.width = width;
+      entry.card.height = height;
+
+      entry.el.style.left = x + 'px';
+      entry.el.style.top = y + 'px';
+      entry.el.style.width = width + 'px';
+      entry.imgWrap.style.height = height + 'px';
+      entry.dropdownToggle.style.top = (height - 11) + 'px';
+    });
+
+    function endResize(e) {
+      if (resizing && e.pointerId === pointerId) {
+        resizing = false;
+        entry.locallyActive = false;
+        updateDoc(pinRef(id), {
+          x: entry.card.x, y: entry.card.y, width: entry.card.width, height: entry.card.height
+        }).catch((err) => setStatus('Could not sync resize: ' + err.message, true));
+      }
+    }
+    handleEl.addEventListener('pointerup', endResize);
+    handleEl.addEventListener('pointercancel', endResize);
+  }
+
+  // ---- deselect on Escape ----
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') selectCard(null);
+  });
+
+  // keeps the full status badge (inside the panel) and the compact LED
+  // on the always-visible toggle button in agreement, so collapsing the
+  // panel never hides whether you're actually connected
+  function setSyncState(kind, text) {
+    syncBadge.classList.remove('live', 'error');
+    toggleLed.classList.remove('live', 'error');
+    if (kind) {
+      syncBadge.classList.add(kind);
+      toggleLed.classList.add(kind);
+    }
+    syncText.textContent = text;
+  }
+
+  // ---- init ----
+  applyTheme(loadTheme());
+  loadTransform();
+  applyWorldTransform();
+  setToolbarCollapsed(loadToolbarCollapsed());
+
+  ready
+    .then(() => {
+      onSnapshot(
+        collection(db, 'pins'),
+        (snap) => {
+          setSyncState('live', snap.empty ? 'Live — board is empty' : 'Live');
+          syncCards(snap);
+        },
+        (err) => {
+          setSyncState('error', 'Sync error');
+          setStatus('Lost connection to the shared board: ' + err.message, true);
+        }
+      );
+    })
+    .catch((err) => {
+      setSyncState('error', 'Sign-in failed');
+      setStatus('Could not sign in to Firebase: ' + err.message, true);
+    });
+</script>
+</body>
+</html>
