@@ -176,6 +176,11 @@
     color: #5b6470;
     font-size: 12px;
   }
+  #usageLine {
+    margin-top: 4px;
+    color: #5b6470;
+    font-size: 12px;
+  }
 </style>
 </head>
 <body>
@@ -207,10 +212,12 @@
 
 <a class="viewerLink" href="./viewer.html">Open the board viewer →</a>
 <div id="presenceLine"></div>
+<div id="usageLine"></div>
 
 <script type="module">
   import { ready, db } from './firebase-config.js';
   import { startPresence } from './presence.js';
+  import { trackCredit, watchUsage } from './usage.js';
   import {
     collection, addDoc, serverTimestamp, query, orderBy, limit, onSnapshot
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
@@ -228,6 +235,7 @@
   const boardBtn = document.getElementById('boardBtn');
   const boardStatusEl = document.getElementById('boardStatus');
   const presenceLine = document.getElementById('presenceLine');
+  const usageLine = document.getElementById('usageLine');
 
   function setStatus(msg, kind) {
     statusEl.textContent = msg || '';
@@ -300,6 +308,7 @@
     if (!res.ok) {
       throw new Error(body.error || `Board lookup failed (${res.status})`);
     }
+    trackCredit('socialfetch'); // 1 Social Fetch credit per page, not per pin
     return body; // { pins: [...], nextCursor, hasMore }
   }
 
@@ -313,6 +322,7 @@
     if (!res.ok) {
       throw new Error(body.error || `Pinterest lookup failed (${res.status})`);
     }
+    trackCredit('lobstr'); // 1 Lobstr credit per successful lookup
     return { title: body.title || url, image: body.image || '' };
   }
 
@@ -593,6 +603,10 @@
       : others === 1
         ? '👀 1 other person is on the board right now'
         : `👀 ${others} other people are on the board right now`;
+  });
+
+  watchUsage(({ lobstrCredits, socialfetchCredits }) => {
+    usageLine.textContent = `Credits used — Lobstr: ${lobstrCredits} · Social Fetch: ${socialfetchCredits}`;
   });
 
   // a little feedback beyond "Added." — shows the last few things you've
