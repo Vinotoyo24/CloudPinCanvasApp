@@ -909,14 +909,27 @@
     pinchStartOrigin = { x: transform.x, y: transform.y };
   }
 
+  // Pins' own remove/resize/expand controls stay theirs even while
+  // locked turns the pin body itself into "more canvas to pan from".
+  function isCardControl(target) {
+    return Boolean(target.closest && target.closest('.remove, a, .handle, .dropdownToggle'));
+  }
+
   viewport.addEventListener('pointerdown', (e) => {
     viewport.setPointerCapture(e.pointerId);
     viewportPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (viewportPointers.size === 1) {
-      // only empty background starts a pan — a finger on a pin is the
-      // card's own drag to handle, unless a second finger joins it below
-      if (e.target === viewport || e.target === world || e.target === grid) {
+      // Normally only empty background starts a pan — a finger on a pin
+      // is the card's own drag to handle instead (unless a second finger
+      // joins it below). But in locked/viewer mode pins don't drag at
+      // all, so without this a touch starting on top of a pin would do
+      // nothing instead of panning — easy to hit once pins cover most of
+      // the screen. Locked, treat the pin's body the same as background,
+      // while still leaving its remove/resize/expand controls alone.
+      const onBackground = e.target === viewport || e.target === world || e.target === grid;
+      const onLockedPin = locked && !isCardControl(e.target);
+      if (onBackground || onLockedPin) {
         selectCard(null);
         isPanning = true;
         panPointerId = e.pointerId;
