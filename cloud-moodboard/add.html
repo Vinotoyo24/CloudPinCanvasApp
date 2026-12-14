@@ -291,7 +291,11 @@
   function isPinterestBoardLink(url) {
     // A board URL looks like pinterest.com/<username>/<board-name>/ — a
     // single path segment after the domain is a profile, not a board,
-    // and /pin/ is a single pin, not a board.
+    // and /pin/ is a single pin, not a board. A pin.it link is Pinterest's
+    // own shortlink and can point at a board too, so it's accepted without
+    // being able to tell from the text alone — Social Fetch either follows
+    // the redirect or it doesn't, and the only way to know is to try it.
+    if (/pin\.it\//i.test(url)) return true;
     return /pinterest\.[a-z.]+\/[^/]+\/[^/]+\/?$/i.test(url) && !/\/pin\//i.test(url);
   }
 
