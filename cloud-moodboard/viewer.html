@@ -381,6 +381,50 @@
   }
   #presenceList.open { display: flex; }
   #presenceList .you { color: #4ade80; font-weight: 600; }
+  #presenceList .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  #presenceList .blockBtn {
+    background: transparent;
+    border: 1px solid #5b6470;
+    color: #cdd3da;
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  #presenceList .blockBtn:hover { border-color: #ef4444; color: #ffb4b4; }
+
+  #blockedSection {
+    display: none;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    color: #9aa0ab;
+    padding: 2px 4px 2px 18px;
+  }
+  #blockedSection.show { display: flex; }
+  #blockedSection .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  #blockedSection .unblockBtn {
+    background: transparent;
+    border: 1px solid #5b6470;
+    color: #cdd3da;
+    border-radius: 999px;
+    padding: 1px 8px;
+    font-size: 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  #blockedSection .unblockBtn:hover { border-color: #4ade80; color: #8fd19e; }
 
   #multiPinningBadge {
     display: none;
@@ -458,6 +502,7 @@
     <div id="multiPinningBadge">🔀 MultiPinning — someone else is on this board right now</div>
     <div id="presenceBadge"><span>👀</span><span id="presenceLabel">1 online</span></div>
     <div id="presenceList"></div>
+    <div id="blockedSection"></div>
     <div id="status"></div>
     <div id="usageLine"></div>
     <button id="clearBtn" type="button">Clear board</button>
@@ -470,7 +515,7 @@
   import { startPresence } from './presence.js';
   import { watchUsage } from './usage.js';
   import {
-    collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot, getDocs, writeBatch, serverTimestamp
+    collection, doc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, getDocs, writeBatch, serverTimestamp
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
   const DEFAULT_WIDTH = 260;
@@ -496,6 +541,7 @@
   const presenceLabel = document.getElementById('presenceLabel');
   const presenceList = document.getElementById('presenceList');
   const multiPinningBadge = document.getElementById('multiPinningBadge');
+  const blockedSection = document.getElementById('blockedSection');
   const usageLine = document.getElementById('usageLine');
   const toolbarWrap = document.getElementById('toolbarWrap');
   const toolbarToggle = document.getElementById('toolbarToggle');
@@ -1370,6 +1416,24 @@
     presenceList.classList.toggle('open');
   });
 
+  // ---- blocking: anyone currently online can block another browser's
+  // anonymous identity by its uid. A blocked uid is denied by Firestore's
+  // own rules on its next read/write (not just hidden in this UI) — see
+  // the `blocked/{uid}` rule added alongside pins/presence/usage. This
+  // blocks a *browser*, not a person for certain: clearing site data or
+  // switching browsers gets a fresh, unblocked uid, the same way a
+  // presence nickname resets today. ----
+  function blockUser(uid, nickname) {
+    if (!confirm(`Block "${nickname}"? They'll be locked out of this board until you unblock them.`)) return;
+    setDoc(doc(db, 'blocked', uid), { nickname, blockedAt: serverTimestamp() })
+      .catch((err) => setStatus(err.message || 'Could not block that user.', 'error'));
+  }
+
+  function unblockUser(uid) {
+    deleteDoc(doc(db, 'blocked', uid))
+      .catch((err) => setStatus(err.message || 'Could not unblock that user.', 'error'));
+  }
+
   startPresence('viewer', (people) => {
     presenceLabel.textContent = people.length === 1 ? '1 online' : `${people.length} online`;
     multiPinningBadge.classList.toggle('show', people.length > 1);
@@ -1380,13 +1444,51 @@
       .sort((a, b) => (a.isYou === b.isYou) ? 0 : (a.isYou ? -1 : 1))
       .forEach((person) => {
         const row = document.createElement('div');
-        if (person.isYou) row.className = 'you';
-        row.textContent = person.isYou
+        row.className = `row${person.isYou ? ' you' : ''}`;
+
+        const label = document.createElement('span');
+        label.textContent = person.isYou
           ? `${person.nickname} (you)`
           : `${person.nickname}${person.page === 'add' ? ' — adding a pin' : ''}`;
+        row.appendChild(label);
+
+        if (!person.isYou) {
+          const blockBtn = document.createElement('button');
+          blockBtn.type = 'button';
+          blockBtn.className = 'blockBtn';
+          blockBtn.textContent = 'Block';
+          blockBtn.addEventListener('click', () => blockUser(person.uid, person.nickname));
+          row.appendChild(blockBtn);
+        }
+
         presenceList.appendChild(row);
       });
   });
+
+  onSnapshot(collection(db, 'blocked'), (snap) => {
+    blockedSection.innerHTML = '';
+    let count = 0;
+    snap.forEach((docSnap) => {
+      count += 1;
+      const data = docSnap.data();
+      const row = document.createElement('div');
+      row.className = 'row';
+
+      const label = document.createElement('span');
+      label.textContent = `🚫 ${data.nickname || 'Someone'}`;
+      row.appendChild(label);
+
+      const unblockBtn = document.createElement('button');
+      unblockBtn.type = 'button';
+      unblockBtn.className = 'unblockBtn';
+      unblockBtn.textContent = 'Unblock';
+      unblockBtn.addEventListener('click', () => unblockUser(docSnap.id));
+      row.appendChild(unblockBtn);
+
+      blockedSection.appendChild(row);
+    });
+    blockedSection.classList.toggle('show', count > 0);
+  }, () => { /* non-fatal — blocked list is a nice-to-have display */ });
 
   watchUsage(({ lobstrCredits, socialfetchCredits }) => {
     usageLine.textContent = `Credits used — Lobstr: ${lobstrCredits} · Social Fetch: ${socialfetchCredits}`;
