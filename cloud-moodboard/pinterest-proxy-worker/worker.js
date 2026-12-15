@@ -32,8 +32,21 @@ const ALLOWED_ORIGINS = [
   'https://vinotoyo24.github.io'
 ];
 
+// Also allow local testing — opening add.html directly as a file (the
+// browser sends Origin: null for file:// pages) or from a local dev
+// server (Live Server, `python -m http.server`, etc. on localhost/
+// 127.0.0.1, any port) — so the CORS check doesn't silently swallow
+// the Worker's response while you're testing before this is deployed
+// to the real github.io URL.
+function isAllowedOrigin(origin) {
+  if (ALLOWED_ORIGINS.includes(origin)) return true;
+  if (origin === 'null') return true; // file:// pages
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return true;
+  return false;
+}
+
 function corsHeaders(origin) {
-  const allow = ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0];
+  const allow = isAllowedOrigin(origin) ? origin : ALLOWED_ORIGINS[0];
   return {
     'Access-Control-Allow-Origin': allow,
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
