@@ -151,23 +151,45 @@ export default {
       return json({ error: 'Missing "pin" (a pin.it link, pinterest.com/pin/... link, or pin number)' }, 400, origin);
     }
 
-    let lobstrRes;
-    try {
-      lobstrRes = await fetch('https://api.lobstr.io/v2/run', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${env.LOBSTR_API_KEY}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ source: 'pinterest', operation: 'pins/get', options: { pin } })
-      });
-    } catch (err) {
-      return json({ error: 'Could not reach Lobstr: ' + err.message }, 502, origin);
-    }
+    // Lobstr occasionally answers a perfectly valid pin with a 404 (or
+    // a 5xx) that isn't "this pin doesn't exist" so much as a transient
+    // hiccup on its own crawl/cache — retrying the exact same request a
+    // couple of seconds later usually goes through. Only retry on
+    // status codes that are plausibly transient; a 401/403 (bad key) or
+    // 400 (bad input) will never succeed on retry, so don't burn extra
+    // credits re-trying those.
+    const RETRYABLE_STATUSES = new Set([404, 429, 500, 502, 503, 504]);
+    const MAX_ATTEMPTS = 3;
 
-    if (!lobstrRes.ok) {
-      const detail = await lobstrRes.text().catch(() => '');
-      return json({ error: `Lobstr returned ${lobstrRes.status}`, detail: detail.slice(0, 500) }, 502, origin);
+    let lobstrRes;
+    let lastErrText = '';
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      try {
+        lobstrRes = await fetch('https://api.lobstr.io/v2/run', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${env.LOBSTR_API_KEY}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ source: 'pinterest', operation: 'pins/get', options: { pin } })
+        });
+      } catch (err) {
+        return json({ error: 'Could not reach Lobstr: ' + err.message }, 502, origin);
+      }
+
+      if (lobstrRes.ok) break;
+
+      lastErrText = await lobstrRes.text().catch(() => '');
+      const shouldRetry = RETRYABLE_STATUSES.has(lobstrRes.status) && attempt < MAX_ATTEMPTS;
+      if (!shouldRetry) {
+        return json({
+          error: `Lobstr returned ${lobstrRes.status}`,
+          detail: lastErrText.slice(0, 500),
+          attempts: attempt
+        }, 502, origin);
+      }
+      // short backoff before retrying: 1s, then 2s
+      await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
     }
 
     const data = await lobstrRes.json();
