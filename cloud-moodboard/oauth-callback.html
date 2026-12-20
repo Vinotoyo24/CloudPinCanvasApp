@@ -141,10 +141,16 @@
         connectedAt: serverTimestamp()
       });
 
-      setStatus('Connected! Taking you back to the board…');
+      // Both viewer.html and add.html can start this sign-in — each
+      // sets this before redirecting here, so we land back wherever
+      // "connect to Pinterest" was actually clicked from.
+      const returnPath = sessionStorage.getItem('pinterest-oauth-return') || './viewer.html';
+      sessionStorage.removeItem('pinterest-oauth-return');
+
+      setStatus('Connected! Taking you back…');
       finish(true);
       setTimeout(() => {
-        window.location.href = './viewer.html?pinterestConnected=1';
+        window.location.href = `${returnPath}?pinterestConnected=1`;
       }, 900);
     } catch (err) {
       console.error(err);

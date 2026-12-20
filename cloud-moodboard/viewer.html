@@ -183,6 +183,109 @@
   .card:hover .remove,
   .card.selected .remove { opacity: 1; }
 
+  .card .cropBtn {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: rgba(0,0,0,0.55);
+    color: #fff;
+    border: none;
+    font-size: 12px;
+    line-height: 22px;
+    text-align: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s, background 0.15s;
+    z-index: 3;
+  }
+  .card:hover .cropBtn,
+  .card.selected .cropBtn { opacity: 1; }
+  .card .cropBtn.cropped { background: #3b82f6; }
+
+  .card .flipBtn {
+    position: absolute;
+    top: 6px;
+    left: 32px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: rgba(0,0,0,0.55);
+    color: #fff;
+    border: none;
+    font-size: 12px;
+    line-height: 22px;
+    text-align: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s, background 0.15s;
+    z-index: 3;
+  }
+  .card:hover .flipBtn,
+  .card.selected .flipBtn { opacity: 1; }
+  .card .flipBtn.active { background: #3b82f6; }
+
+  .card .resetCropBtn {
+    position: absolute;
+    top: 6px;
+    left: 58px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: rgba(0,0,0,0.55);
+    color: #fff;
+    border: none;
+    font-size: 12px;
+    line-height: 22px;
+    text-align: center;
+    cursor: pointer;
+    opacity: 0;
+    display: none;
+    transition: opacity 0.15s;
+    z-index: 3;
+  }
+  .card .resetCropBtn.cropped { display: block; }
+  .card:hover .resetCropBtn.cropped,
+  .card.selected .resetCropBtn.cropped { opacity: 1; }
+
+  .card.cropEditing .imgwrap { cursor: move; }
+  .card.cropEditing .dropdownToggle,
+  .card.cropEditing .remove,
+  .card.cropEditing .flipBtn,
+  .card.cropEditing .resetCropBtn,
+  .card.cropEditing .handles { display: none !important; }
+
+  .card .cropControls {
+    position: absolute;
+    left: 50%;
+    bottom: 8px;
+    transform: translateX(-50%);
+    display: none;
+    gap: 6px;
+    background: rgba(0,0,0,0.65);
+    padding: 4px;
+    border-radius: 999px;
+    z-index: 5;
+  }
+  .card.cropEditing .cropControls { display: flex; }
+  .card .cropControls button {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(255,255,255,0.18);
+    color: #fff;
+    font-size: 13px;
+    line-height: 24px;
+    text-align: center;
+    padding: 0;
+    cursor: pointer;
+  }
+  .card .cropControls button.apply { background: #22c55e; }
+  .card .cropControls button.cancel { background: #ef4444; }
+
   /* Hover never fires on a touchscreen, so a control that only reveals on
      hover is invisible on iPad/phone until the card happens to be
      selected — and even then it's a small target for a finger. On any
@@ -190,18 +293,26 @@
      just show these a bit bigger. */
   @media (hover: none) {
     .card .remove,
-    .card .dropdownToggle {
+    .card .dropdownToggle,
+    .card .cropBtn,
+    .card .flipBtn,
+    .card .resetCropBtn.cropped {
       opacity: 1;
       width: 28px;
       height: 28px;
     }
     .card .dropdownToggle { line-height: 28px; }
+    .card .flipBtn { left: 38px; }
+    .card .resetCropBtn { left: 70px; }
   }
 
   /* viewer/locked mode: pins can be panned/zoomed/expanded but not moved,
      resized, or deleted */
   #viewport.locked .card { cursor: default; }
   #viewport.locked .card .remove,
+  #viewport.locked .card .cropBtn,
+  #viewport.locked .card .flipBtn,
+  #viewport.locked .card .resetCropBtn,
   #viewport.locked .handle { display: none !important; }
 
   .handle {
@@ -1081,6 +1192,7 @@
   function startPinterestOAuth() {
     const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
     sessionStorage.setItem('pinterest-oauth-state', state);
+    sessionStorage.setItem('pinterest-oauth-return', './viewer.html');
     const authorizeUrl = `https://www.pinterest.com/oauth/?${new URLSearchParams({
       client_id: PINTEREST_CLIENT_ID,
       redirect_uri: PINTEREST_REDIRECT_URI,
@@ -1326,6 +1438,42 @@
     if (typeof ts.toMillis === 'function') return ts.toMillis();
     return 0;
   }
+  // Every pin is created at the same fixed box (260x190 — see
+  // DEFAULT_WIDTH/DEFAULT_HEIGHT) regardless of its image's actual
+  // shape, and `object-fit: cover` then crops tall or wide images to
+  // fill that box. Sort is the natural moment to also fix that up:
+  // resize each pin to its image's real aspect ratio, scaled to keep
+  // roughly the same visual footprint/area as the default box (not its
+  // full pixel dimensions — a camera photo could be thousands of
+  // pixels wide, which would wreck the grid).
+  const SORT_TARGET_AREA = DEFAULT_WIDTH * DEFAULT_HEIGHT;
+  const SORT_MAX_SIZE = 420;
+
+  function resizeToOriginalAspect(entry) {
+    const img = entry.imgWrap.querySelector('img');
+    // Skip pins with no loaded image yet, or a broken one — there's no
+    // real aspect ratio to go on, so leave their current size alone.
+    if (!img || !img.naturalWidth || !img.naturalHeight || entry.imgWrap.classList.contains('broken')) {
+      return false;
+    }
+    const ratio = img.naturalWidth / img.naturalHeight;
+    let width = Math.sqrt(SORT_TARGET_AREA * ratio);
+    let height = width / ratio;
+    // Clamp by a single scale factor (not per-dimension) so the aspect
+    // ratio survives the clamp exactly, rather than squashing it back
+    // toward square when only one side hits a bound.
+    const scale = Math.min(1, SORT_MAX_SIZE / Math.max(width, height)) * Math.max(1, MIN_SIZE / Math.min(width, height));
+    width = Math.round(width * scale);
+    height = Math.round(height * scale);
+
+    entry.card.width = width;
+    entry.card.height = height;
+    entry.el.style.width = width + 'px';
+    entry.imgWrap.style.height = height + 'px';
+    entry.dropdownToggle.style.top = (height - 11) + 'px';
+    return true;
+  }
+
   function sortPins() {
     if (locked) {
       setStatus('Turn off viewer mode to rearrange pins.');
@@ -1336,6 +1484,11 @@
       setStatus('No pins to sort yet.');
       return;
     }
+
+    let resized = 0;
+    entries.forEach((entry) => {
+      if (resizeToOriginalAspect(entry)) resized += 1;
+    });
 
     entries.sort((a, b) => timestampMillis(a.card.createdAt) - timestampMillis(b.card.createdAt));
 
@@ -1354,12 +1507,18 @@
       entry.card.y = y;
       entry.el.style.left = x + 'px';
       entry.el.style.top = y + 'px';
-      batch.update(pinRef(entry.card.id), { x, y });
+      batch.update(pinRef(entry.card.id), {
+        x, y,
+        width: entry.card.width,
+        height: entry.card.height
+      });
     });
 
     batch.commit()
       .then(() => {
-        setStatus('Sorted by date added.');
+        setStatus(resized
+          ? `Sorted by date added and resized ${resized} pin${resized === 1 ? '' : 's'} to their original proportions.`
+          : 'Sorted by date added.');
         fitToScreen();
       })
       .catch((err) => setStatus('Could not sort: ' + err.message, true));
@@ -1367,12 +1526,122 @@
   sortBtn.addEventListener('click', sortPins);
 
   function selectCard(id) {
+    if (selectedId && selectedId !== id) {
+      const prev = cardEls.get(selectedId);
+      if (prev && prev.cropEditing) cancelCropEdit(prev);
+    }
     selectedId = id;
     document.querySelectorAll('.card').forEach((el) => {
       el.classList.toggle('selected', el.dataset.id === id);
       const handles = el.querySelector('.handles');
       if (handles) handles.style.display = el.dataset.id === id ? '' : 'none';
     });
+  }
+
+  // ---- crop + flip: reposition/zoom/mirror the image within its fixed
+  // box. This never touches pixel data (no canvas, no re-encoding — which
+  // also sidesteps CORS issues with pins hosted on Pinterest's CDN) — it
+  // only changes object-position (pan), a transform: scale (zoom) and
+  // scaleX(-1) (flip) on the <img>, the same trick as a profile-photo
+  // repositioner. "Original" is simply the absence of a crop field and
+  // flipped: false.
+  function applyImageTransform(entry) {
+    const img = entry.imgWrap.querySelector('img');
+    if (!img) return;
+    const crop = entry.cropEditing ? entry.draftCrop : entry.card.crop;
+    const flipped = Boolean(entry.card.flipped);
+    const zoom = crop ? crop.zoom : 1;
+    img.style.objectPosition = crop ? crop.x + '% ' + crop.y + '%' : '';
+    img.style.transformOrigin = crop ? crop.x + '% ' + crop.y + '%' : '50% 50%';
+    img.style.transform = (flipped || zoom !== 1)
+      ? `scaleX(${flipped ? -1 : 1}) scale(${zoom})`
+      : '';
+  }
+
+  function refreshImageButtons(entry) {
+    const cropped = Boolean(entry.card.crop);
+    entry.cropBtn.classList.toggle('cropped', cropped);
+    entry.cropBtn.title = cropped ? 'Adjust crop' : 'Crop image';
+    entry.resetCropBtn.classList.toggle('cropped', cropped);
+    entry.flipBtn.classList.toggle('active', Boolean(entry.card.flipped));
+  }
+
+  function toggleFlip(id, entry) {
+    if (locked) return;
+    entry.card.flipped = !entry.card.flipped;
+    applyImageTransform(entry);
+    refreshImageButtons(entry);
+    updateDoc(pinRef(id), { flipped: entry.card.flipped }).catch((err) => setStatus('Could not save flip: ' + err.message, true));
+  }
+
+  function beginCropEdit(id, entry) {
+    if (locked || entry.cropEditing) return;
+    // Only one card can be mid-crop at a time.
+    cardEls.forEach((other, otherId) => {
+      if (otherId !== id && other.cropEditing) cancelCropEdit(other);
+    });
+    entry.cropEditing = true;
+    entry.locallyActive = true; // reuse the drag/resize guard so a remote
+                                 // snapshot update can't yank the image out
+                                 // from under an in-progress crop gesture
+    entry.draftCrop = entry.card.crop ? { ...entry.card.crop } : { x: 50, y: 50, zoom: 1 };
+    entry.el.classList.add('cropEditing');
+    entry.cropBtn.textContent = '✓';
+    entry.cropBtn.title = 'Apply crop';
+    setStatus('Drag the photo to reposition, scroll (or +/−) to zoom, then tap ✓ to apply.');
+  }
+
+  function endCropEditUI(entry) {
+    entry.cropEditing = false;
+    entry.locallyActive = false;
+    entry.draftCrop = null;
+    entry.el.classList.remove('cropEditing');
+    entry.cropBtn.textContent = '⛶';
+    refreshImageButtons(entry);
+  }
+
+  function cancelCropEdit(entry) {
+    if (!entry.cropEditing) return;
+    endCropEditUI(entry);
+    applyImageTransform(entry);
+  }
+
+  function adjustCropZoom(entry, delta) {
+    if (!entry.cropEditing) return;
+    entry.draftCrop.zoom = Math.max(1, Math.min(4, Math.round((entry.draftCrop.zoom + delta) * 100) / 100));
+    applyImageTransform(entry);
+  }
+
+  function commitCropEdit(id, entry) {
+    if (!entry.cropEditing) return;
+    const draft = entry.draftCrop;
+    // Barely-touched (still dead-center, no zoom) is the same as "no
+    // crop" — store null so the cropped indicator and "reset to
+    // original" stay meaningful instead of flagging every pin.
+    const isDefault = Math.abs(draft.x - 50) < 0.5 && Math.abs(draft.y - 50) < 0.5 && Math.abs(draft.zoom - 1) < 0.01;
+    const newCrop = isDefault
+      ? null
+      : { x: Math.round(draft.x * 10) / 10, y: Math.round(draft.y * 10) / 10, zoom: Math.round(draft.zoom * 100) / 100 };
+    entry.card.crop = newCrop;
+    endCropEditUI(entry);
+    applyImageTransform(entry);
+    updateDoc(pinRef(id), { crop: newCrop }).catch((err) => setStatus('Could not save crop: ' + err.message, true));
+    setStatus(newCrop ? 'Crop applied.' : 'Crop reset to original.');
+  }
+
+  function resetCrop(id, entry) {
+    if (!entry.card.crop && !entry.cropEditing) return;
+    entry.card.crop = null;
+    if (entry.cropEditing) {
+      entry.draftCrop = { x: 50, y: 50, zoom: 1 };
+      applyImageTransform(entry);
+      refreshImageButtons(entry);
+    } else {
+      applyImageTransform(entry);
+      refreshImageButtons(entry);
+      updateDoc(pinRef(id), { crop: null }).catch((err) => setStatus('Could not save crop: ' + err.message, true));
+      setStatus('Crop reset to original.');
+    }
   }
 
   // ---- Firestore-backed cards ----
@@ -1397,6 +1666,10 @@
       width: data.width || DEFAULT_WIDTH,
       height: data.height || DEFAULT_HEIGHT,
       expanded: Boolean(data.expanded),
+      crop: (data.crop && typeof data.crop === 'object')
+        ? { x: Number(data.crop.x) || 50, y: Number(data.crop.y) || 50, zoom: Math.max(1, Number(data.crop.zoom) || 1) }
+        : null,
+      flipped: Boolean(data.flipped),
       createdAt: data.createdAt || null
     };
 
@@ -1433,6 +1706,48 @@
     }
     imgWrap.appendChild(img);
     el.appendChild(imgWrap);
+    // (initial crop/flip transform is applied once `entry` exists, below)
+
+    // Drag-to-pan / wheel-to-zoom the image while this card is in crop
+    // mode. These listeners always exist but no-op unless entry.cropEditing
+    // is true, so there's nothing to add/remove when edit mode toggles.
+    let cropPanPointerId = null;
+    let cropPanStart = { x: 0, y: 0 };
+    let cropPanOrigin = { x: 50, y: 50 };
+    imgWrap.addEventListener('pointerdown', (e) => {
+      if (!entry.cropEditing) return;
+      e.stopPropagation();
+      cropPanPointerId = e.pointerId;
+      imgWrap.setPointerCapture(e.pointerId);
+      cropPanStart = { x: e.clientX, y: e.clientY };
+      cropPanOrigin = { x: entry.draftCrop.x, y: entry.draftCrop.y };
+    });
+    imgWrap.addEventListener('pointermove', (e) => {
+      if (!entry.cropEditing || e.pointerId !== cropPanPointerId) return;
+      e.stopPropagation();
+      const rect = imgWrap.getBoundingClientRect();
+      const dxPct = ((e.clientX - cropPanStart.x) / rect.width) * 100;
+      const dyPct = ((e.clientY - cropPanStart.y) / rect.height) * 100;
+      // Dragging follows the photo, not a magnifying glass over it — move
+      // your finger right and the photo slides right with it.
+      entry.draftCrop.x = Math.max(0, Math.min(100, cropPanOrigin.x - dxPct));
+      entry.draftCrop.y = Math.max(0, Math.min(100, cropPanOrigin.y - dyPct));
+      applyImageTransform(entry);
+    });
+    function endCropPan(e) {
+      if (cropPanPointerId === e.pointerId) {
+        cropPanPointerId = null;
+        try { imgWrap.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+      }
+    }
+    imgWrap.addEventListener('pointerup', endCropPan);
+    imgWrap.addEventListener('pointercancel', endCropPan);
+    imgWrap.addEventListener('wheel', (e) => {
+      if (!entry.cropEditing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      adjustCropZoom(entry, e.deltaY > 0 ? -0.1 : 0.1);
+    }, { passive: false });
 
     const meta = document.createElement('div');
     meta.className = 'meta';
@@ -1476,7 +1791,86 @@
     });
     el.appendChild(dropdownToggle);
 
-    const entry = { el, card, imgWrap, dropdownToggle, locallyActive: false };
+    const entry = { el, card, imgWrap, dropdownToggle, locallyActive: false, cropEditing: false, draftCrop: null };
+
+    const cropBtn = document.createElement('button');
+    cropBtn.className = 'cropBtn';
+    cropBtn.type = 'button';
+    cropBtn.textContent = '⛶';
+    cropBtn.title = 'Crop image';
+    cropBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    cropBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (locked) return;
+      if (entry.cropEditing) {
+        commitCropEdit(id, entry);
+      } else {
+        beginCropEdit(id, entry);
+      }
+    });
+    el.appendChild(cropBtn);
+    entry.cropBtn = cropBtn;
+
+    const flipBtn = document.createElement('button');
+    flipBtn.className = 'flipBtn';
+    flipBtn.type = 'button';
+    flipBtn.textContent = '⇄';
+    flipBtn.title = 'Flip horizontally';
+    flipBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    flipBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleFlip(id, entry);
+    });
+    el.appendChild(flipBtn);
+    entry.flipBtn = flipBtn;
+
+    const resetCropBtn = document.createElement('button');
+    resetCropBtn.className = 'resetCropBtn';
+    resetCropBtn.type = 'button';
+    resetCropBtn.textContent = '↺';
+    resetCropBtn.title = 'Reset crop to original';
+    resetCropBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    resetCropBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (locked) return;
+      resetCrop(id, entry);
+    });
+    el.appendChild(resetCropBtn);
+    entry.resetCropBtn = resetCropBtn;
+
+    const cropControls = document.createElement('div');
+    cropControls.className = 'cropControls';
+    const zoomOutBtn = document.createElement('button');
+    zoomOutBtn.type = 'button';
+    zoomOutBtn.textContent = '−';
+    zoomOutBtn.title = 'Zoom out';
+    const zoomInBtn = document.createElement('button');
+    zoomInBtn.type = 'button';
+    zoomInBtn.textContent = '+';
+    zoomInBtn.title = 'Zoom in';
+    const applyCropBtn = document.createElement('button');
+    applyCropBtn.type = 'button';
+    applyCropBtn.className = 'apply';
+    applyCropBtn.textContent = '✓';
+    applyCropBtn.title = 'Apply crop';
+    const cancelCropBtn = document.createElement('button');
+    cancelCropBtn.type = 'button';
+    cancelCropBtn.className = 'cancel';
+    cancelCropBtn.textContent = '✕';
+    cancelCropBtn.title = 'Cancel';
+    [zoomOutBtn, zoomInBtn, applyCropBtn, cancelCropBtn].forEach((b) => {
+      b.addEventListener('pointerdown', (e) => e.stopPropagation());
+    });
+    zoomOutBtn.addEventListener('click', (e) => { e.stopPropagation(); adjustCropZoom(entry, -0.15); });
+    zoomInBtn.addEventListener('click', (e) => { e.stopPropagation(); adjustCropZoom(entry, 0.15); });
+    applyCropBtn.addEventListener('click', (e) => { e.stopPropagation(); commitCropEdit(id, entry); });
+    cancelCropBtn.addEventListener('click', (e) => { e.stopPropagation(); cancelCropEdit(entry); });
+    cropControls.append(zoomOutBtn, zoomInBtn, applyCropBtn, cancelCropBtn);
+    el.appendChild(cropControls);
+    entry.cropControls = cropControls;
+
+    applyImageTransform(entry);
+    refreshImageButtons(entry);
 
     const handles = document.createElement('div');
     handles.className = 'handles';
@@ -1511,6 +1905,10 @@
     card.title = data.title;
     card.image = data.image;
     card.url = data.url;
+    card.crop = (data.crop && typeof data.crop === 'object')
+      ? { x: Number(data.crop.x) || 50, y: Number(data.crop.y) || 50, zoom: Math.max(1, Number(data.crop.zoom) || 1) }
+      : null;
+    card.flipped = Boolean(data.flipped);
     card.createdAt = data.createdAt || card.createdAt;
 
     el.style.left = card.x + 'px';
@@ -1531,6 +1929,8 @@
         imgWrap.classList.add('broken');
       }
     }
+    applyImageTransform(entry);
+    refreshImageButtons(entry);
     const titleEl = el.querySelector('.title');
     if (titleEl) titleEl.textContent = card.title || '(untitled)';
     const linkEl = el.querySelector('a.source');
@@ -1626,7 +2026,7 @@
   // Pins' own remove/resize/expand controls stay theirs even while
   // locked turns the pin body itself into "more canvas to pan from".
   function isCardControl(target) {
-    return Boolean(target.closest && target.closest('.remove, a, .handle, .dropdownToggle'));
+    return Boolean(target.closest && target.closest('.remove, a, .handle, .dropdownToggle, .cropBtn, .flipBtn, .resetCropBtn, .cropControls'));
   }
 
   viewport.addEventListener('pointerdown', (e) => {
@@ -1817,8 +2217,9 @@
     let cardStart = { x: 0, y: 0 };
 
     el.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('.remove') || e.target.closest('a') || e.target.closest('.handle') || e.target.closest('.dropdownToggle')) return;
-      if (locked || isPinching) return;
+      if (e.target.closest('.remove') || e.target.closest('a') || e.target.closest('.handle') || e.target.closest('.dropdownToggle')
+        || e.target.closest('.cropBtn') || e.target.closest('.flipBtn') || e.target.closest('.resetCropBtn') || e.target.closest('.cropControls')) return;
+      if (locked || isPinching || entry.cropEditing) return;
       e.stopPropagation();
       selectCard(id);
       dragging = true;

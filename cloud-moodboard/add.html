@@ -86,24 +86,80 @@
   }
   button.galleryBtn:disabled { opacity: 0.6; }
 
-  .boardRow {
+  button.boardBtn {
     width: 100%;
     max-width: 380px;
-    display: flex;
-    gap: 8px;
-  }
-  button.boardBtn {
     background: #1b1e26;
     border: 1px solid #343945;
     color: #e6e8ec;
     border-radius: 10px;
-    padding: 13px 16px;
+    padding: 13px 14px;
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
-    white-space: nowrap;
   }
   button.boardBtn:disabled { opacity: 0.6; }
+
+  /* the board list that appears once you're actually signed in to
+     Pinterest — one row per board, with a thumb, name/count, and an
+     explicit Import button so nothing imports just from opening it. */
+  #pinterestBoardsPanel {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    max-width: 380px;
+    margin-top: 8px;
+  }
+  #pinterestBoardsPanel.open { display: flex; }
+  .pinterestBoardRow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #1b1e26;
+    border: 1px solid #343945;
+    border-radius: 10px;
+    padding: 8px;
+  }
+  .pinterestBoardRow img {
+    width: 40px;
+    height: 40px;
+    border-radius: 6px;
+    object-fit: cover;
+    background: #0c0d11;
+    flex-shrink: 0;
+  }
+  .pinterestBoardRow .meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .pinterestBoardRow .meta .name {
+    font-size: 13px;
+    font-weight: 600;
+    color: #e6e8ec;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pinterestBoardRow .meta .count {
+    font-size: 11px;
+    color: #9aa0ab;
+  }
+  .pinterestBoardRow button {
+    flex-shrink: 0;
+    background: #e60023;
+    color: white;
+    border: none;
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .pinterestBoardRow button:disabled { opacity: 0.6; cursor: default; }
 
   #boardStatus {
     width: 100%;
@@ -200,10 +256,8 @@
 <input type="file" id="galleryInput" accept="image/*" multiple hidden />
 
 <div class="orDivider">or</div>
-<form class="boardRow" id="boardForm">
-  <input id="boardInput" type="text" placeholder="https://pinterest.com/you/board-name/" autocomplete="off" inputmode="url" autocapitalize="off" autocorrect="off" />
-  <button class="boardBtn" id="boardBtn" type="submit">Connect board</button>
-</form>
+<button type="button" class="boardBtn" id="boardBtn">Connect to Pinterest</button>
+<div id="pinterestBoardsPanel"></div>
 <div id="boardStatus"></div>
 
 <div class="recent" id="recentWrap" style="display:none;">
@@ -220,7 +274,7 @@
   import { startPresence } from './presence.js';
   import { trackCredit, watchUsage } from './usage.js';
   import {
-    collection, addDoc, serverTimestamp, query, orderBy, limit, onSnapshot
+    collection, addDoc, doc, getDoc, serverTimestamp, query, orderBy, limit, onSnapshot
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
   // ---- admin-only page: adding pins (single link, gallery, or a whole
@@ -249,10 +303,9 @@
   const recentList = document.getElementById('recentList');
   const galleryBtn = document.getElementById('galleryBtn');
   const galleryInput = document.getElementById('galleryInput');
-  const boardForm = document.getElementById('boardForm');
-  const boardInput = document.getElementById('boardInput');
   const boardBtn = document.getElementById('boardBtn');
   const boardStatusEl = document.getElementById('boardStatus');
+  const pinterestBoardsPanel = document.getElementById('pinterestBoardsPanel');
   const presenceLine = document.getElementById('presenceLine');
   const usageLine = document.getElementById('usageLine');
 
@@ -307,32 +360,170 @@
     boardStatusEl.className = kind || '';
   }
 
-  function isPinterestBoardLink(url) {
-    // A board URL looks like pinterest.com/<username>/<board-name>/ — a
-    // single path segment after the domain is a profile, not a board,
-    // and /pin/ is a single pin, not a board. A pin.it link is Pinterest's
-    // own shortlink and can point at a board too, so it's accepted without
-    // being able to tell from the text alone — Social Fetch either follows
-    // the redirect or it doesn't, and the only way to know is to try it.
-    if (/pin\.it\//i.test(url)) return true;
-    return /pinterest\.[a-z.]+\/[^/]+\/[^/]+\/?$/i.test(url) && !/\/pin\//i.test(url);
-  }
+  // ---- real Pinterest OAuth: connect, list boards, one-time import.
+  // Replaces the old paste-a-board-URL + Social Fetch flow — this uses
+  // your own approved Pinterest API access instead of a paid third-party
+  // scraper, and shares its connection (Firestore config/pinterestAuth)
+  // with the same feature on viewer.html; connecting from either page
+  // connects both.
+  const PINTEREST_CLIENT_ID = '1654587';
+  const PINTEREST_REDIRECT_URI = 'https://vinotoyo24.github.io/CloudPinCanvasApp/cloud-moodboard/oauth-callback.html';
+  const PINTEREST_SCOPES = 'boards:read,pins:read';
+  const MAX_IMPORT_PAGES = 4; // 25/page -> up to 100 pins per import run
 
-  // One page of a board's pins via the Worker (Social Fetch under the
-  // hood — see pinterest-proxy-worker/worker.js). Each call is 1 Social
-  // Fetch credit, separate from the Lobstr credits single-pin lookups use.
-  async function fetchBoardPinsPage(boardUrl, cursor) {
+  async function callPinterestWorker(payload) {
     const res = await fetch(WORKER_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-App-Token': APP_TOKEN },
-      body: JSON.stringify({ action: 'board', board: boardUrl, cursor: cursor || undefined })
+      body: JSON.stringify(payload)
     });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(body.error || `Board lookup failed (${res.status})`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Worker returned ${res.status}`);
+    return data;
+  }
+
+  async function getPinterestAuth() {
+    const snap = await getDoc(doc(db, 'config', 'pinterestAuth'));
+    return snap.exists() ? snap.data() : null;
+  }
+
+  function startPinterestOAuth() {
+    const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    sessionStorage.setItem('pinterest-oauth-state', state);
+    sessionStorage.setItem('pinterest-oauth-return', './add.html');
+    const authorizeUrl = `https://www.pinterest.com/oauth/?${new URLSearchParams({
+      client_id: PINTEREST_CLIENT_ID,
+      redirect_uri: PINTEREST_REDIRECT_URI,
+      response_type: 'code',
+      scope: PINTEREST_SCOPES,
+      state
+    }).toString()}`;
+    window.location.href = authorizeUrl;
+  }
+
+  function setPinterestBoardsOpen(open) {
+    pinterestBoardsPanel.classList.toggle('open', open);
+    if (!open) pinterestBoardsPanel.innerHTML = '';
+  }
+
+  function renderPinterestBoards(boards, accessToken) {
+    pinterestBoardsPanel.innerHTML = '';
+    if (!boards.length) {
+      setBoardStatus('No boards found on that Pinterest account.', 'error');
+      return;
     }
-    trackCredit('socialfetch'); // 1 Social Fetch credit per page, not per pin
-    return body; // { pins: [...], nextCursor, hasMore }
+    for (const board of boards) {
+      const row = document.createElement('div');
+      row.className = 'pinterestBoardRow';
+
+      const img = document.createElement('img');
+      img.src = board.image || './icons/icon-192.png';
+      img.alt = '';
+      row.appendChild(img);
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = board.name;
+      const count = document.createElement('div');
+      count.className = 'count';
+      count.textContent = `${board.pinCount} pin${board.pinCount === 1 ? '' : 's'}`;
+      meta.appendChild(name);
+      meta.appendChild(count);
+      row.appendChild(meta);
+
+      const importBtn = document.createElement('button');
+      importBtn.type = 'button';
+      importBtn.textContent = 'Import';
+      importBtn.addEventListener('click', () => importPinterestBoard(board, accessToken, importBtn));
+      row.appendChild(importBtn);
+
+      pinterestBoardsPanel.appendChild(row);
+    }
+  }
+
+  async function loadPinterestBoards(accessToken) {
+    setPinterestBoardsOpen(true);
+    setBoardStatus('Loading your boards…');
+    try {
+      const data = await callPinterestWorker({ action: 'pinterest_list_boards', access_token: accessToken });
+      renderPinterestBoards(data.boards || [], accessToken);
+      setBoardStatus('');
+    } catch (err) {
+      console.error(err);
+      setBoardStatus(err.message || 'Failed to load your Pinterest boards.', 'error');
+      setPinterestBoardsOpen(false);
+    }
+  }
+
+  async function importPinterestBoard(board, accessToken, buttonEl) {
+    const proceed = confirm(
+      `Import pins from "${board.name}"? This pulls up to ${MAX_IMPORT_PAGES * 25} pins in, one time — ` +
+      'it won\u2019t keep syncing new pins added later; run it again to pick those up.'
+    );
+    if (!proceed) return;
+
+    buttonEl.disabled = true;
+    boardBtn.disabled = true;
+    addBtn.disabled = true;
+    galleryBtn.disabled = true;
+    let imported = 0;
+    let bookmark = null;
+    let pages = 0;
+
+    try {
+      await ready;
+      do {
+        pages += 1;
+        setBoardStatus(`Importing "${board.name}" — page ${pages}…`);
+        const data = await callPinterestWorker({
+          action: 'pinterest_board_pins',
+          access_token: accessToken,
+          board_id: board.id,
+          bookmark
+        });
+        const pins = data.pins || [];
+
+        for (const p of pins) {
+          if (!p.image) continue; // nothing to show on the canvas without an image
+          const pos = randomScatter();
+          await addDoc(collection(db, 'pins'), {
+            url: p.link || '',
+            title: p.title || board.name,
+            image: p.image,
+            x: pos.x,
+            y: pos.y,
+            width: 260,
+            height: 190,
+            expanded: false,
+            createdAt: serverTimestamp()
+          });
+          imported += 1;
+          setBoardStatus(`Importing "${board.name}" — ${imported} pin${imported === 1 ? '' : 's'}…`);
+        }
+
+        if (pins.length === 0) break;
+        bookmark = data.bookmark;
+        if (!bookmark) break;
+      } while (pages < MAX_IMPORT_PAGES);
+
+      const more = (pages >= MAX_IMPORT_PAGES && bookmark) ? ' (stopped at the page cap — run it again to continue)' : '';
+      setBoardStatus(
+        imported
+          ? `Imported ${imported} pin${imported === 1 ? '' : 's'} from "${board.name}"${more}.`
+          : `No importable pins found on "${board.name}".`,
+        imported ? 'ok' : 'error'
+      );
+    } catch (err) {
+      console.error(err);
+      setBoardStatus(err.message || 'Failed to import that board.', 'error');
+    } finally {
+      buttonEl.disabled = false;
+      boardBtn.disabled = false;
+      addBtn.disabled = false;
+      galleryBtn.disabled = false;
+    }
   }
 
   async function fetchPinterestPreview(url) {
@@ -532,89 +723,43 @@
     }
   });
 
-  // One-time import of a Pinterest board's pins. "Realtime" sync (new
-  // pins added to the source board later showing up automatically) isn't
-  // implemented — that needs its own server-side infrastructure (a
-  // scheduled job writing to Firestore with no browser involved), which
-  // is a separate, bigger piece of work than this bulk import.
-  const MAX_BOARD_PAGES = 15; // safety cap: ~15 Social Fetch credits worst case
-
-  boardForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const url = boardInput.value.trim();
-    if (!url) return;
-
-    let normalized = url;
-    if (!/^https?:\/\//i.test(normalized)) normalized = 'https://' + normalized;
-
-    if (!isPinterestBoardLink(normalized)) {
-      const proceed = confirm(
-        'That doesn\'t look like a Pinterest board link (pinterest.com/username/board-name/). Try anyway?'
-      );
-      if (!proceed) return;
+  boardBtn.addEventListener('click', async () => {
+    if (pinterestBoardsPanel.classList.contains('open')) {
+      setPinterestBoardsOpen(false);
+      setBoardStatus('');
+      return;
     }
-
-    const proceedCost = confirm(
-      'This fetches the board\'s pins a page at a time, 1 Social Fetch credit per page ' +
-      `(up to ${MAX_BOARD_PAGES} pages this run). This is a one-time import, not a live sync — ` +
-      'run it again later to pick up new pins added to the board. Continue?'
-    );
-    if (!proceedCost) return;
-
     boardBtn.disabled = true;
-    addBtn.disabled = true;
-    galleryBtn.disabled = true;
-
     try {
       await ready;
-      let cursor = null;
-      let imported = 0;
-      let pages = 0;
-
-      do {
-        pages += 1;
-        setBoardStatus(`Fetching page ${pages}…`);
-        const page = await fetchBoardPinsPage(normalized, cursor);
-        const pins = page.pins || [];
-
-        for (const p of pins) {
-          if (!p.image) continue; // nothing to show on the canvas without an image
-          const pos = randomScatter();
-          await addDoc(collection(db, 'pins'), {
-            url: p.link || normalized,
-            title: p.title || '',
-            image: p.image,
-            x: pos.x,
-            y: pos.y,
-            width: 260,
-            height: 190,
-            expanded: false,
-            createdAt: serverTimestamp()
-          });
-          imported += 1;
-          setBoardStatus(`Imported ${imported} pin${imported === 1 ? '' : 's'}…`);
-        }
-
-        if (pins.length === 0) break; // an empty page means a dead end — don't pay for more
-        cursor = page.nextCursor;
-        if (!page.hasMore || !cursor) break;
-      } while (pages < MAX_BOARD_PAGES);
-
-      if (imported === 0) {
-        setBoardStatus('No pins found on that board — double-check it\'s public and the link is right.', 'error');
-      } else {
-        const more = pages >= MAX_BOARD_PAGES ? ' (stopped at the page cap — run it again to continue from here)' : '';
-        setBoardStatus(`Imported ${imported} pin${imported === 1 ? '' : 's'} from the board${more}.`, 'ok');
-        boardInput.value = '';
+      const authData = await getPinterestAuth();
+      if (!authData || !authData.accessToken) {
+        startPinterestOAuth();
+        return;
       }
+      await loadPinterestBoards(authData.accessToken);
     } catch (err) {
       console.error(err);
-      setBoardStatus(err.message || 'Failed to import that board.', 'error');
+      setBoardStatus(err.message || 'Failed to check the Pinterest connection.', 'error');
     } finally {
       boardBtn.disabled = false;
-      addBtn.disabled = false;
-      galleryBtn.disabled = false;
     }
+  });
+
+  // If we just came back from oauth-callback.html, say so and tidy the
+  // URL so a refresh doesn't keep showing the flag.
+  (function checkPinterestConnectedFlag() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('pinterestConnected') === '1') {
+      setBoardStatus('Connected to Pinterest — tap "Connect to Pinterest" again to pick a board to import.', 'ok');
+      history.replaceState({}, document.title, window.location.pathname);
+    }
+  })();
+
+  ready.then(() => {
+    getPinterestAuth().then((authData) => {
+      if (authData && authData.accessToken) boardBtn.textContent = 'Pinterest: choose a board';
+    }).catch(() => { /* ignore — default label stands */ });
   });
 
   // Quiet readout of who else is around — full presence list with
