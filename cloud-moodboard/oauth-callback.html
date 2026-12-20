@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Connecting to Pinterest…</title>
+<link rel="icon" href="./icons/icon-192.png" />
+<style>
+  :root { color-scheme: dark; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #0a0a0d;
+    color: #f3f3f6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    margin: 0;
+    padding: 24px;
+    text-align: center;
+  }
+  .box { max-width: 420px; }
+  h2 { margin: 0 0 4px; font-size: 18px; }
+  .status { margin-top: 10px; color: #9a9aa6; font-size: 14px; line-height: 1.5; }
+  .status.error { color: #ff6b6b; }
+  .back {
+    display: inline-block;
+    margin-top: 18px;
+    color: #3fa9ff;
+    text-decoration: none;
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .spinner {
+    margin: 16px auto 0;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.2);
+    border-top-color: #e60023;
+    animation: spin 0.8s linear infinite;
+  }
+  .spinner.done { display: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div class="box">
+  <h2>Connecting to Pinterest</h2>
+  <div class="spinner" id="spinner"></div>
+  <div class="status" id="status">Working…</div>
+  <a class="back" href="./viewer.html" id="backLink" style="display:none;">&larr; Back to the board</a>
+</div>
+
+<script type="module">
+  import { ready, db, auth } from './firebase-config.js';
+  import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+  import { doc, setDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+
+  // Same Worker + app-level gate used by add.html's Pinterest lookups —
+  // this page reuses it for the token exchange step, since that call
+  // needs the app's Client Secret, which can't live in this page's JS.
+  const WORKER_URL = 'https://pin-lobster-proxy.savino2408.workers.dev/';
+  const APP_TOKEN = '7b0a32560990f9ea99ba1a402f6980966fc032d675b294bd';
+  // Must exactly match the redirect URI registered on the Pinterest app,
+  // and the one viewer.html sent Pinterest to get here.
+  const REDIRECT_URI = 'https://vinotoyo24.github.io/CloudPinCanvasApp/cloud-moodboard/oauth-callback.html';
+
+  const statusEl = document.getElementById('status');
+  const spinnerEl = document.getElementById('spinner');
+  const backLink = document.getElementById('backLink');
+
+  function setStatus(msg, isError) {
+    statusEl.textContent = msg;
+    statusEl.classList.toggle('error', Boolean(isError));
+  }
+  function finish(ok) {
+    spinnerEl.classList.add('done');
+    if (!ok) backLink.style.display = 'inline-block';
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('code');
+  const state = params.get('state');
+  const oauthError = params.get('error_description') || params.get('error');
+
+  // Clear the query string immediately so a page refresh doesn't try to
+  // replay the (one-use) authorization code.
+  history.replaceState({}, document.title, window.location.pathname);
+
+  (async () => {
+    if (oauthError) {
+      setStatus(`Pinterest said: ${oauthError}`, true);
+      finish(false);
+      return;
+    }
+    if (!code) {
+      setStatus('No authorization code came back from Pinterest. Try connecting again from the board.', true);
+      finish(false);
+      return;
+    }
+
+    // CSRF check: the state value must match the random one viewer.html
+    // generated right before sending you to Pinterest.
+    const expectedState = sessionStorage.getItem('pinterest-oauth-state');
+    sessionStorage.removeItem('pinterest-oauth-state');
+    if (!state || !expectedState || state !== expectedState) {
+      setStatus('That sign-in link looks like it was reused or didn\u2019t come from this board. Start again from the board\u2019s Pinterest button.', true);
+      finish(false);
+      return;
+    }
+
+    try {
+      await ready;
+      const user = await new Promise((resolve) => {
+        const unsub = onAuthStateChanged(auth, (u) => { unsub(); resolve(u); });
+      });
+      const isAdmin = Boolean(user && user.providerData.some((p) => p.providerId === 'password'));
+      if (!isAdmin) {
+        setStatus('You need to be signed in as the board admin for this to save. Sign in on the board first, then connect Pinterest again.', true);
+        finish(false);
+        return;
+      }
+
+      setStatus('Exchanging code with Pinterest…');
+      const res = await fetch(WORKER_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-App-Token': APP_TOKEN },
+        body: JSON.stringify({ action: 'pinterest_oauth_token', code, redirect_uri: REDIRECT_URI })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.access_token) {
+        throw new Error(data.error || 'Pinterest didn\u2019t return an access token.');
+      }
+
+      setStatus('Saving the connection…');
+      await setDoc(doc(db, 'config', 'pinterestAuth'), {
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token || '',
+        scope: data.scope || '',
+        connectedAt: serverTimestamp()
+      });
+
+      setStatus('Connected! Taking you back to the board…');
+      finish(true);
+      setTimeout(() => {
+        window.location.href = './viewer.html?pinterestConnected=1';
+      }, 900);
+    } catch (err) {
+      console.error(err);
+      setStatus(err.message || 'Something went wrong connecting to Pinterest.', true);
+      finish(false);
+    }
+  })();
+</script>
+</body>
+</html>

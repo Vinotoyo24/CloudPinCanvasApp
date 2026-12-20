@@ -433,6 +433,69 @@
     color: white;
   }
 
+  /* the board list that drops down from "connect to Pinterest board"
+     once you're actually signed in — one row per board, with a thumb,
+     name/count, and an explicit Import action so nothing imports by
+     just clicking the board. */
+  #pinterestBoardsPanel {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 4px 2px 2px;
+  }
+  #pinterestBoardsPanel.open { display: flex; }
+  .pinterestBoardRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 10px;
+    padding: 6px 8px;
+  }
+  html[data-theme="light"] .pinterestBoardRow { background: rgba(0, 0, 0, 0.04); }
+  .pinterestBoardRow img {
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    object-fit: cover;
+    background: rgba(255, 255, 255, 0.1);
+    flex-shrink: 0;
+  }
+  .pinterestBoardRow .meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .pinterestBoardRow .meta .name {
+    font-size: 12px;
+    font-weight: 600;
+    color: #eef2f5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  html[data-theme="light"] .pinterestBoardRow .meta .name { color: #20242b; }
+  .pinterestBoardRow .meta .count {
+    font-size: 11px;
+    color: #9a9aa6;
+  }
+  .pinterestBoardRow button {
+    flex-shrink: 0;
+    background: #e60023;
+    color: white;
+    border: none;
+    border-radius: 999px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .pinterestBoardRow button:disabled { opacity: 0.6; cursor: default; }
+
   .pill {
     display: inline-flex;
     align-items: center;
@@ -716,9 +779,10 @@
           <span class="dot" id="themeDot">🌙</span>
         </button>
         <button class="menuItem" id="connectBtn" type="button">
-          <span>connect to Pinterest board</span>
+          <span id="connectLabel">connect to Pinterest board</span>
           <span class="dot dot--pinterest">P</span>
         </button>
+        <div id="pinterestBoardsPanel"></div>
 
         <div class="menuDivider"></div>
 
@@ -773,7 +837,7 @@
   import { startPresence } from './presence.js';
   import { watchUsage } from './usage.js';
   import {
-    collection, doc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, getDocs, writeBatch, serverTimestamp
+    collection, doc, addDoc, setDoc, getDoc, updateDoc, deleteDoc, onSnapshot, getDocs, writeBatch, serverTimestamp
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
   import {
     onAuthStateChanged, signInWithEmailAndPassword, signInAnonymously, signOut
@@ -792,6 +856,8 @@
   const statusEl = document.getElementById('status');
   const clearBtn = document.getElementById('clearBtn');
   const connectBtn = document.getElementById('connectBtn');
+  const connectLabel = document.getElementById('connectLabel');
+  const pinterestBoardsPanel = document.getElementById('pinterestBoardsPanel');
   const themeBtn = document.getElementById('themeBtn');
   const themeLabel = document.getElementById('themeLabel');
   const themeDot = document.getElementById('themeDot');
@@ -975,9 +1041,211 @@
     saveTheme(next);
   });
 
-  connectBtn.addEventListener('click', () => {
-    setStatus('Full Pinterest account connection lives in the main Pin Canvas app — pins here come from the "add a pin" page.');
+  // ---- Real Pinterest OAuth connection: sign in, list your boards,
+  // one-time import a board's pins. Admin-only (see applyAdminUI above) —
+  // the token write and the pin imports both need the admin Firestore
+  // rules to go through. Uses the same Cloudflare Worker as add.html's
+  // Lobstr/Social-Fetch lookups, but for entirely separate actions —
+  // the Worker holds the Pinterest app's Client Secret, which this page
+  // can never touch directly.
+  const WORKER_URL = 'https://pin-lobster-proxy.savino2408.workers.dev/';
+  const APP_TOKEN = '7b0a32560990f9ea99ba1a402f6980966fc032d675b294bd';
+  const PINTEREST_CLIENT_ID = '1654587';
+  const PINTEREST_REDIRECT_URI = 'https://vinotoyo24.github.io/CloudPinCanvasApp/cloud-moodboard/oauth-callback.html';
+  const PINTEREST_SCOPES = 'boards:read,pins:read';
+  const MAX_IMPORT_PAGES = 4; // 25/page -> up to 100 pins per import run
+
+  function pinterestScatter() {
+    return {
+      x: Math.round(340 + Math.random() * 900),
+      y: Math.round(60 + Math.random() * 700)
+    };
+  }
+
+  async function callPinterestWorker(payload) {
+    const res = await fetch(WORKER_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-App-Token': APP_TOKEN },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Worker returned ${res.status}`);
+    return data;
+  }
+
+  async function getPinterestAuth() {
+    const snap = await getDoc(doc(db, 'config', 'pinterestAuth'));
+    return snap.exists() ? snap.data() : null;
+  }
+
+  function startPinterestOAuth() {
+    const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    sessionStorage.setItem('pinterest-oauth-state', state);
+    const authorizeUrl = `https://www.pinterest.com/oauth/?${new URLSearchParams({
+      client_id: PINTEREST_CLIENT_ID,
+      redirect_uri: PINTEREST_REDIRECT_URI,
+      response_type: 'code',
+      scope: PINTEREST_SCOPES,
+      state
+    }).toString()}`;
+    window.location.href = authorizeUrl;
+  }
+
+  function setPinterestBoardsOpen(open) {
+    pinterestBoardsPanel.classList.toggle('open', open);
+    if (!open) pinterestBoardsPanel.innerHTML = '';
+  }
+
+  function renderPinterestBoards(boards, accessToken) {
+    pinterestBoardsPanel.innerHTML = '';
+    if (!boards.length) {
+      const empty = document.createElement('div');
+      empty.style.fontSize = '12px';
+      empty.style.color = '#9a9aa6';
+      empty.style.padding = '4px 2px';
+      empty.textContent = 'No boards found on that Pinterest account.';
+      pinterestBoardsPanel.appendChild(empty);
+      return;
+    }
+    for (const board of boards) {
+      const row = document.createElement('div');
+      row.className = 'pinterestBoardRow';
+
+      const img = document.createElement('img');
+      img.src = board.image || './icons/icon-192.png';
+      img.alt = '';
+      row.appendChild(img);
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = board.name;
+      const count = document.createElement('div');
+      count.className = 'count';
+      count.textContent = `${board.pinCount} pin${board.pinCount === 1 ? '' : 's'}`;
+      meta.appendChild(name);
+      meta.appendChild(count);
+      row.appendChild(meta);
+
+      const importBtn = document.createElement('button');
+      importBtn.type = 'button';
+      importBtn.textContent = 'Import';
+      importBtn.addEventListener('click', () => importPinterestBoard(board, accessToken, importBtn));
+      row.appendChild(importBtn);
+
+      pinterestBoardsPanel.appendChild(row);
+    }
+  }
+
+  async function loadPinterestBoards(accessToken) {
+    setPinterestBoardsOpen(true);
+    pinterestBoardsPanel.innerHTML = '<div style="font-size:12px;color:#9a9aa6;padding:4px 2px;">Loading your boards…</div>';
+    try {
+      const data = await callPinterestWorker({ action: 'pinterest_list_boards', access_token: accessToken });
+      renderPinterestBoards(data.boards || [], accessToken);
+    } catch (err) {
+      console.error(err);
+      pinterestBoardsPanel.innerHTML = '';
+      setStatus(err.message || 'Failed to load your Pinterest boards.', 'error');
+      setPinterestBoardsOpen(false);
+    }
+  }
+
+  async function importPinterestBoard(board, accessToken, buttonEl) {
+    const proceed = confirm(
+      `Import pins from "${board.name}"? This pulls up to ${MAX_IMPORT_PAGES * 25} pins in, one time — ` +
+      'it won\u2019t keep syncing new pins added later; run it again to pick those up.'
+    );
+    if (!proceed) return;
+
+    buttonEl.disabled = true;
+    connectBtn.disabled = true;
+    let imported = 0;
+    let bookmark = null;
+    let pages = 0;
+
+    try {
+      do {
+        pages += 1;
+        setStatus(`Importing "${board.name}" — page ${pages}…`);
+        const data = await callPinterestWorker({
+          action: 'pinterest_board_pins',
+          access_token: accessToken,
+          board_id: board.id,
+          bookmark
+        });
+        const pins = data.pins || [];
+
+        for (const p of pins) {
+          if (!p.image) continue; // nothing to show on the canvas without an image
+          const pos = pinterestScatter();
+          await addDoc(collection(db, 'pins'), {
+            url: p.link || '',
+            title: p.title || board.name,
+            image: p.image,
+            x: pos.x,
+            y: pos.y,
+            width: 260,
+            height: 190,
+            expanded: false,
+            createdAt: serverTimestamp()
+          });
+          imported += 1;
+          setStatus(`Importing "${board.name}" — ${imported} pin${imported === 1 ? '' : 's'}…`);
+        }
+
+        if (pins.length === 0) break;
+        bookmark = data.bookmark;
+        if (!bookmark) break;
+      } while (pages < MAX_IMPORT_PAGES);
+
+      const more = (pages >= MAX_IMPORT_PAGES && bookmark) ? ' (stopped at the page cap — run it again to continue)' : '';
+      setStatus(
+        imported
+          ? `Imported ${imported} pin${imported === 1 ? '' : 's'} from "${board.name}"${more}.`
+          : `No importable pins found on "${board.name}".`,
+        imported ? 'ok' : 'error'
+      );
+    } catch (err) {
+      console.error(err);
+      setStatus(err.message || 'Failed to import that board.', 'error');
+    } finally {
+      buttonEl.disabled = false;
+      connectBtn.disabled = false;
+    }
+  }
+
+  connectBtn.addEventListener('click', async () => {
+    if (pinterestBoardsPanel.classList.contains('open')) {
+      setPinterestBoardsOpen(false);
+      return;
+    }
+    connectBtn.disabled = true;
+    try {
+      const authData = await getPinterestAuth();
+      if (!authData || !authData.accessToken) {
+        startPinterestOAuth();
+        return;
+      }
+      await loadPinterestBoards(authData.accessToken);
+    } catch (err) {
+      console.error(err);
+      setStatus(err.message || 'Failed to check the Pinterest connection.', 'error');
+    } finally {
+      connectBtn.disabled = false;
+    }
   });
+
+  // If we just came back from oauth-callback.html, say so and tidy the
+  // URL so a refresh doesn't keep showing the flag.
+  (function checkPinterestConnectedFlag() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('pinterestConnected') === '1') {
+      setStatus('Connected to Pinterest — click "connect to Pinterest board" again to pick a board to import.', 'ok');
+      history.replaceState({}, document.title, window.location.pathname);
+    }
+  })();
 
   function setStatus(msg, isError) {
     statusEl.textContent = msg || '';
@@ -1746,9 +2014,32 @@
     // the writes regardless of what this UI shows or hides.
     lockBtn.classList.toggle('hidden', !isAdmin);
     sortBtn.classList.toggle('hidden', !isAdmin);
+    // Real Pinterest OAuth connection writes the access token to Firestore
+    // and imports pins — both admin-only writes — so hide the whole
+    // feature from non-admin visitors rather than let them hit a
+    // permission-denied error partway through.
+    connectBtn.classList.toggle('hidden', !isAdmin);
     if (!isAdmin) {
       locked = true;
       applyLocked();
+      setPinterestBoardsOpen(false);
+      connectLabel.textContent = 'connect to Pinterest board';
+    } else {
+      refreshPinterestConnectLabel();
+    }
+  }
+
+  // Quiet label refresh — not critical to anything, so a failed read
+  // (e.g. Firestore rules for 'config' haven't been pasted in yet)
+  // just leaves the default label rather than surfacing an error.
+  async function refreshPinterestConnectLabel() {
+    try {
+      const authData = await getPinterestAuth();
+      connectLabel.textContent = (authData && authData.accessToken)
+        ? 'Pinterest: choose a board'
+        : 'connect to Pinterest board';
+    } catch {
+      /* ignore — default label stands */
     }
   }
 

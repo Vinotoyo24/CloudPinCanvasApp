@@ -21,9 +21,18 @@
 //                                      "connect a board" feature, which
 //                                      lists the pins on a whole Pinterest
 //                                      board (Lobstr has no such operation)
+//   PINTEREST_CLIENT_SECRET (Encrypted) your Pinterest app's Client Secret —
+//                                      used only to exchange an OAuth
+//                                      authorization code for an access
+//                                      token (viewer.html's real "connect
+//                                      to Pinterest" sign-in). The Client
+//                                      ID itself isn't secret (Pinterest
+//                                      expects it in a public URL), so
+//                                      it's a plain constant below instead.
 //
 // None of these values live in this file — they're injected at runtime as
-// `env.LOBSTR_API_KEY` / `env.APP_TOKEN` / `env.SOCIALFETCH_API_KEY`.
+// `env.LOBSTR_API_KEY` / `env.APP_TOKEN` / `env.SOCIALFETCH_API_KEY` /
+// `env.PINTEREST_CLIENT_SECRET`.
 
 // Add every origin add.html is actually served from. Keep this list
 // tight — it's the main thing standing between this endpoint and the
@@ -111,6 +120,149 @@ async function handleBoard(body, env, origin) {
   }, 200, origin);
 }
 
+// ---- Native Pinterest OAuth (v5) ----
+// Powers viewer.html's real "connect to Pinterest board" button: sign
+// in with your own Pinterest account, list your boards, and one-time
+// import a board's pins. This is separate from (and doesn't replace)
+// the Lobstr/Social-Fetch workarounds above, which exist for the
+// public "add a pin" page where a random visitor has no Pinterest
+// login of their own.
+const PINTEREST_CLIENT_ID = '1654587'; // not secret — sent in the public authorize URL
+const PINTEREST_API = 'https://api.pinterest.com/v5';
+
+// Step 2 of OAuth: exchange the one-use authorization code (from the
+// redirect Pinterest sent the browser to) for an access token. This is
+// the one call that needs the Client Secret, so it has to happen here,
+// never in oauth-callback.html's own JS.
+async function handlePinterestOAuthToken(body, env, origin) {
+  const code = (body.code || '').trim();
+  const redirectUri = (body.redirect_uri || '').trim();
+  if (!code || !redirectUri) {
+    return json({ error: 'Missing "code" or "redirect_uri"' }, 400, origin);
+  }
+  if (!env.PINTEREST_CLIENT_SECRET) {
+    return json({ error: 'Worker is missing PINTEREST_CLIENT_SECRET — add it in the Cloudflare dashboard' }, 500, origin);
+  }
+
+  const basic = btoa(`${PINTEREST_CLIENT_ID}:${env.PINTEREST_CLIENT_SECRET}`);
+  const form = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: redirectUri
+  });
+
+  let tokenRes;
+  try {
+    tokenRes = await fetch(`${PINTEREST_API}/oauth/token`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Basic ${basic}`,
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: form.toString()
+    });
+  } catch (err) {
+    return json({ error: 'Could not reach Pinterest: ' + err.message }, 502, origin);
+  }
+
+  const data = await tokenRes.json().catch(() => ({}));
+  if (!tokenRes.ok) {
+    return json({ error: data.message || `Pinterest returned ${tokenRes.status}`, detail: data }, 502, origin);
+  }
+
+  return json({
+    access_token: data.access_token || '',
+    refresh_token: data.refresh_token || '',
+    expires_in: data.expires_in || null,
+    scope: data.scope || ''
+  }, 200, origin);
+}
+
+// Pinterest's board object nests its cover image differently across
+// board/account types — try the common shapes rather than betting on
+// one exact path.
+function pickBoardImage(b) {
+  const media = b.media || {};
+  if (media.image_cover_url) return media.image_cover_url;
+  if (Array.isArray(media.pin_thumbnail_urls) && media.pin_thumbnail_urls.length) return media.pin_thumbnail_urls[0];
+  if (Array.isArray(media.images) && media.images.length) return media.images[0];
+  return '';
+}
+
+async function handlePinterestListBoards(body, env, origin) {
+  const token = (body.access_token || '').trim();
+  if (!token) return json({ error: 'Missing "access_token"' }, 400, origin);
+
+  let res;
+  try {
+    res = await fetch(`${PINTEREST_API}/boards?page_size=100`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+  } catch (err) {
+    return json({ error: 'Could not reach Pinterest: ' + err.message }, 502, origin);
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return json({ error: data.message || `Pinterest returned ${res.status}`, detail: data }, 502, origin);
+  }
+
+  const boards = (data.items || []).map((b) => ({
+    id: b.id,
+    name: b.name || 'Untitled board',
+    pinCount: b.pin_count || 0,
+    image: pickBoardImage(b)
+  }));
+
+  return json({ boards }, 200, origin);
+}
+
+// A pin's image lives under media.images, keyed by size name
+// ("150x150", "400x300", "600x", "1200x", ...) — prefer the largest
+// known key, but fall back to whatever key is actually present rather
+// than assuming the exact set.
+function pickPinImage(p) {
+  const images = (p.media && p.media.images) || {};
+  const order = ['1200x', 'orig', '600x', '400x300', '150x150'];
+  for (const key of order) {
+    if (images[key] && images[key].url) return images[key].url;
+  }
+  const any = Object.values(images)[0];
+  return (any && any.url) || '';
+}
+
+async function handlePinterestBoardPins(body, env, origin) {
+  const token = (body.access_token || '').trim();
+  const boardId = (body.board_id || '').trim();
+  if (!token || !boardId) return json({ error: 'Missing "access_token" or "board_id"' }, 400, origin);
+
+  const params = new URLSearchParams({ page_size: '25' });
+  if (body.bookmark) params.set('bookmark', String(body.bookmark));
+
+  let res;
+  try {
+    res = await fetch(`${PINTEREST_API}/boards/${boardId}/pins?${params.toString()}`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+  } catch (err) {
+    return json({ error: 'Could not reach Pinterest: ' + err.message }, 502, origin);
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return json({ error: data.message || `Pinterest returned ${res.status}`, detail: data }, 502, origin);
+  }
+
+  const pins = (data.items || []).map((p) => ({
+    id: p.id,
+    title: p.title || p.description || '',
+    link: p.link || (p.id ? `https://www.pinterest.com/pin/${p.id}/` : ''),
+    image: pickPinImage(p)
+  }));
+
+  return json({ pins, bookmark: data.bookmark || null }, 200, origin);
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get('Origin') || '';
@@ -144,6 +296,15 @@ export default {
 
     if (action === 'board') {
       return handleBoard(body, env, origin);
+    }
+    if (action === 'pinterest_oauth_token') {
+      return handlePinterestOAuthToken(body, env, origin);
+    }
+    if (action === 'pinterest_list_boards') {
+      return handlePinterestListBoards(body, env, origin);
+    }
+    if (action === 'pinterest_board_pins') {
+      return handlePinterestBoardPins(body, env, origin);
     }
 
     const pin = (body.pin || '').trim();
