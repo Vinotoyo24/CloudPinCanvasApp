@@ -183,54 +183,16 @@
   .card:hover .remove,
   .card.selected .remove { opacity: 1; }
 
-  .card .cropBtn {
-    position: absolute;
-    top: 6px;
-    left: 6px;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: rgba(0,0,0,0.55);
-    color: #fff;
-    border: none;
-    font-size: 12px;
-    line-height: 22px;
-    text-align: center;
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.15s, background 0.15s;
-    z-index: 3;
-  }
-  .card:hover .cropBtn,
-  .card.selected .cropBtn { opacity: 1; }
-  .card .cropBtn.cropped { background: #3b82f6; }
-
-  .card .flipBtn {
-    position: absolute;
-    top: 6px;
-    left: 32px;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    background: rgba(0,0,0,0.55);
-    color: #fff;
-    border: none;
-    font-size: 12px;
-    line-height: 22px;
-    text-align: center;
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.15s, background 0.15s;
-    z-index: 3;
-  }
-  .card:hover .flipBtn,
-  .card.selected .flipBtn { opacity: 1; }
-  .card .flipBtn.active { background: #3b82f6; }
-
+  /* Crop/flip/B&W/reset: unlike remove+dropdownToggle (which reveal on
+     hover too), these only ever show once a pin is actually selected —
+     a tap/click first, then the editing controls, rather than cluttering
+     every pin on a hover pass over the board. */
+  .card .cropBtn,
+  .card .flipBtn,
+  .card .bwBtn,
   .card .resetCropBtn {
     position: absolute;
     top: 6px;
-    left: 58px;
     width: 22px;
     height: 22px;
     border-radius: 50%;
@@ -242,18 +204,29 @@
     text-align: center;
     cursor: pointer;
     opacity: 0;
-    display: none;
-    transition: opacity 0.15s;
+    transition: opacity 0.15s, background 0.15s;
     z-index: 3;
   }
+  .card .cropBtn { left: 6px; }
+  .card .flipBtn { left: 32px; }
+  .card .bwBtn { left: 58px; }
+  .card .resetCropBtn { left: 84px; display: none; }
   .card .resetCropBtn.cropped { display: block; }
-  .card:hover .resetCropBtn.cropped,
+
+  .card.selected .cropBtn,
+  .card.selected .flipBtn,
+  .card.selected .bwBtn,
   .card.selected .resetCropBtn.cropped { opacity: 1; }
+
+  .card .cropBtn.cropped,
+  .card .flipBtn.active,
+  .card .bwBtn.active { background: #3b82f6; }
 
   .card.cropEditing .imgwrap { cursor: move; }
   .card.cropEditing .dropdownToggle,
   .card.cropEditing .remove,
   .card.cropEditing .flipBtn,
+  .card.cropEditing .bwBtn,
   .card.cropEditing .resetCropBtn,
   .card.cropEditing .handles { display: none !important; }
 
@@ -293,17 +266,21 @@
      just show these a bit bigger. */
   @media (hover: none) {
     .card .remove,
-    .card .dropdownToggle,
-    .card .cropBtn,
-    .card .flipBtn,
-    .card .resetCropBtn.cropped {
+    .card .dropdownToggle {
       opacity: 1;
       width: 28px;
       height: 28px;
     }
     .card .dropdownToggle { line-height: 28px; }
-    .card .flipBtn { left: 38px; }
-    .card .resetCropBtn { left: 70px; }
+    /* crop/flip/B&W/reset stay selected-only even on touch (no hover to
+       fall back on there), just a bit bigger once shown, for fingers */
+    .card.selected .cropBtn,
+    .card.selected .flipBtn,
+    .card.selected .bwBtn,
+    .card.selected .resetCropBtn.cropped {
+      width: 28px;
+      height: 28px;
+    }
   }
 
   /* viewer/locked mode: pins can be panned/zoomed/expanded but not moved,
@@ -312,6 +289,7 @@
   #viewport.locked .card .remove,
   #viewport.locked .card .cropBtn,
   #viewport.locked .card .flipBtn,
+  #viewport.locked .card .bwBtn,
   #viewport.locked .card .resetCropBtn,
   #viewport.locked .handle { display: none !important; }
 
@@ -1266,16 +1244,33 @@
 
   async function importPinterestBoard(board, accessToken, buttonEl) {
     const proceed = confirm(
-      `Import pins from "${board.name}"? This pulls up to ${MAX_IMPORT_PAGES * 25} pins in, one time — ` +
-      'it won\u2019t keep syncing new pins added later; run it again to pick those up.'
+      `Import pins from "${board.name}"? This pulls up to ${MAX_IMPORT_PAGES * 25} pins in — ` +
+      'ones you\u2019ve already imported are skipped automatically, but this still won\u2019t keep ' +
+      'syncing live; run it again later to pick up anything newly added.'
     );
     if (!proceed) return;
 
     buttonEl.disabled = true;
     connectBtn.disabled = true;
     let imported = 0;
+    let skipped = 0;
     let bookmark = null;
     let pages = 0;
+
+    // Build the set of Pinterest pin ids already on the canvas (from any
+    // earlier import run) so re-running an import only adds genuinely new
+    // pins instead of piling up duplicates every time.
+    const existingPinterestIds = new Set();
+    try {
+      const existingSnap = await getDocs(collection(db, 'pins'));
+      existingSnap.forEach((docSnap) => {
+        const pid = docSnap.data().pinterestId;
+        if (pid) existingPinterestIds.add(pid);
+      });
+    } catch (err) {
+      console.error('Could not check for already-imported pins:', err);
+      // fall through — worst case this run re-imports a few duplicates
+    }
 
     try {
       do {
@@ -1291,11 +1286,13 @@
 
         for (const p of pins) {
           if (!p.image) continue; // nothing to show on the canvas without an image
+          if (p.id && existingPinterestIds.has(p.id)) { skipped += 1; continue; }
           const pos = pinterestScatter();
           await addDoc(collection(db, 'pins'), {
             url: p.link || '',
             title: p.title || board.name,
             image: p.image,
+            pinterestId: p.id || null,
             x: pos.x,
             y: pos.y,
             width: 260,
@@ -1303,6 +1300,7 @@
             expanded: false,
             createdAt: serverTimestamp()
           });
+          if (p.id) existingPinterestIds.add(p.id);
           imported += 1;
           setStatus(`Importing "${board.name}" — ${imported} pin${imported === 1 ? '' : 's'}…`);
         }
@@ -1313,11 +1311,12 @@
       } while (pages < MAX_IMPORT_PAGES);
 
       const more = (pages >= MAX_IMPORT_PAGES && bookmark) ? ' (stopped at the page cap — run it again to continue)' : '';
+      const dupeNote = skipped ? ` (skipped ${skipped} already-imported pin${skipped === 1 ? '' : 's'})` : '';
       setStatus(
         imported
-          ? `Imported ${imported} pin${imported === 1 ? '' : 's'} from "${board.name}"${more}.`
-          : `No importable pins found on "${board.name}".`,
-        imported ? 'ok' : 'error'
+          ? `Imported ${imported} pin${imported === 1 ? '' : 's'} from "${board.name}"${more}${dupeNote}.`
+          : (skipped ? `Nothing new — all ${skipped} pin${skipped === 1 ? '' : 's'} were already imported.` : `No importable pins found on "${board.name}".`),
+        !imported && !skipped
       );
     } catch (err) {
       console.error(err);
@@ -1441,13 +1440,14 @@
   // Every pin is created at the same fixed box (260x190 — see
   // DEFAULT_WIDTH/DEFAULT_HEIGHT) regardless of its image's actual
   // shape, and `object-fit: cover` then crops tall or wide images to
-  // fill that box. Sort is the natural moment to also fix that up:
-  // resize each pin to its image's real aspect ratio, scaled to keep
-  // roughly the same visual footprint/area as the default box (not its
-  // full pixel dimensions — a camera photo could be thousands of
-  // pixels wide, which would wreck the grid).
-  const SORT_TARGET_AREA = DEFAULT_WIDTH * DEFAULT_HEIGHT;
-  const SORT_MAX_SIZE = 420;
+  // fill that box. Sort fixes that up AND lays pins out as a real
+  // masonry grid (Pinterest-style): every pin in a column shares the
+  // same width, so only its height reflects its own image's shape —
+  // that's what lets columns pack tight with no leftover gaps, unlike
+  // a fixed-cell grid sized to the single tallest/widest pin.
+  const MASONRY_COLUMN_WIDTH = DEFAULT_WIDTH;
+  const MASONRY_MIN_HEIGHT = MIN_SIZE;
+  const MASONRY_MAX_HEIGHT = 620;
 
   function resizeToOriginalAspect(entry) {
     const img = entry.imgWrap.querySelector('img');
@@ -1457,14 +1457,8 @@
       return false;
     }
     const ratio = img.naturalWidth / img.naturalHeight;
-    let width = Math.sqrt(SORT_TARGET_AREA * ratio);
-    let height = width / ratio;
-    // Clamp by a single scale factor (not per-dimension) so the aspect
-    // ratio survives the clamp exactly, rather than squashing it back
-    // toward square when only one side hits a bound.
-    const scale = Math.min(1, SORT_MAX_SIZE / Math.max(width, height)) * Math.max(1, MIN_SIZE / Math.min(width, height));
-    width = Math.round(width * scale);
-    height = Math.round(height * scale);
+    const width = MASONRY_COLUMN_WIDTH;
+    const height = Math.max(MASONRY_MIN_HEIGHT, Math.min(MASONRY_MAX_HEIGHT, Math.round(width / ratio)));
 
     entry.card.width = width;
     entry.card.height = height;
@@ -1493,20 +1487,27 @@
     entries.sort((a, b) => timestampMillis(a.card.createdAt) - timestampMillis(b.card.createdAt));
 
     const gap = 24;
-    const cellW = Math.max(...entries.map((e) => e.card.width)) + gap;
-    const cellH = Math.max(...entries.map((e) => e.card.height)) + gap;
-    const cols = Math.max(1, Math.round(Math.sqrt(entries.length * (cellH / cellW))) || 1);
+    const originX = 40;
+    const originY = 40;
+    const cols = Math.max(1, Math.round(Math.sqrt(entries.length)) || 1);
+    const colHeights = new Array(cols).fill(0); // next free y-offset per column
 
     const batch = writeBatch(db);
-    entries.forEach((entry, i) => {
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      const x = 40 + col * cellW;
-      const y = 40 + row * cellH;
+    entries.forEach((entry) => {
+      // Classic greedy masonry packing: always drop the next pin into
+      // whichever column is currently shortest, so a run of short pins
+      // doesn't leave a tall pin's column trailing behind empty space.
+      let col = 0;
+      for (let i = 1; i < cols; i++) {
+        if (colHeights[i] < colHeights[col]) col = i;
+      }
+      const x = originX + col * (MASONRY_COLUMN_WIDTH + gap);
+      const y = originY + colHeights[col];
       entry.card.x = x;
       entry.card.y = y;
       entry.el.style.left = x + 'px';
       entry.el.style.top = y + 'px';
+      colHeights[col] += entry.card.height + gap;
       batch.update(pinRef(entry.card.id), {
         x, y,
         width: entry.card.width,
@@ -1517,8 +1518,8 @@
     batch.commit()
       .then(() => {
         setStatus(resized
-          ? `Sorted by date added and resized ${resized} pin${resized === 1 ? '' : 's'} to their original proportions.`
-          : 'Sorted by date added.');
+          ? `Sorted into a masonry layout and resized ${resized} pin${resized === 1 ? '' : 's'} to their original proportions.`
+          : 'Sorted into a masonry layout.');
         fitToScreen();
       })
       .catch((err) => setStatus('Could not sort: ' + err.message, true));
@@ -1556,6 +1557,7 @@
     img.style.transform = (flipped || zoom !== 1)
       ? `scaleX(${flipped ? -1 : 1}) scale(${zoom})`
       : '';
+    img.style.filter = entry.card.bw ? 'grayscale(1)' : '';
   }
 
   function refreshImageButtons(entry) {
@@ -1564,6 +1566,7 @@
     entry.cropBtn.title = cropped ? 'Adjust crop' : 'Crop image';
     entry.resetCropBtn.classList.toggle('cropped', cropped);
     entry.flipBtn.classList.toggle('active', Boolean(entry.card.flipped));
+    entry.bwBtn.classList.toggle('active', Boolean(entry.card.bw));
   }
 
   function toggleFlip(id, entry) {
@@ -1572,6 +1575,14 @@
     applyImageTransform(entry);
     refreshImageButtons(entry);
     updateDoc(pinRef(id), { flipped: entry.card.flipped }).catch((err) => setStatus('Could not save flip: ' + err.message, true));
+  }
+
+  function toggleBw(id, entry) {
+    if (locked) return;
+    entry.card.bw = !entry.card.bw;
+    applyImageTransform(entry);
+    refreshImageButtons(entry);
+    updateDoc(pinRef(id), { bw: entry.card.bw }).catch((err) => setStatus('Could not save filter: ' + err.message, true));
   }
 
   function beginCropEdit(id, entry) {
@@ -1670,6 +1681,7 @@
         ? { x: Number(data.crop.x) || 50, y: Number(data.crop.y) || 50, zoom: Math.max(1, Number(data.crop.zoom) || 1) }
         : null,
       flipped: Boolean(data.flipped),
+      bw: Boolean(data.bw),
       createdAt: data.createdAt || null
     };
 
@@ -1729,8 +1741,15 @@
       const dxPct = ((e.clientX - cropPanStart.x) / rect.width) * 100;
       const dyPct = ((e.clientY - cropPanStart.y) / rect.height) * 100;
       // Dragging follows the photo, not a magnifying glass over it — move
-      // your finger right and the photo slides right with it.
-      entry.draftCrop.x = Math.max(0, Math.min(100, cropPanOrigin.x - dxPct));
+      // your finger right and the photo slides right with it. object-
+      // position is computed BEFORE the scaleX(-1) flip transform is
+      // applied, so once a pin is flipped, the on-screen (mirrored) image
+      // moves opposite to a raw object-position change — flip the sign of
+      // the horizontal drag here too, or panning right would visibly drag
+      // a flipped pin's photo left. Flip is horizontal-only, so vertical
+      // panning is unaffected either way.
+      const dirX = entry.card.flipped ? 1 : -1;
+      entry.draftCrop.x = Math.max(0, Math.min(100, cropPanOrigin.x + dirX * dxPct));
       entry.draftCrop.y = Math.max(0, Math.min(100, cropPanOrigin.y - dyPct));
       applyImageTransform(entry);
     });
@@ -1824,6 +1843,19 @@
     el.appendChild(flipBtn);
     entry.flipBtn = flipBtn;
 
+    const bwBtn = document.createElement('button');
+    bwBtn.className = 'bwBtn';
+    bwBtn.type = 'button';
+    bwBtn.textContent = '◐';
+    bwBtn.title = 'Black & white';
+    bwBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    bwBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleBw(id, entry);
+    });
+    el.appendChild(bwBtn);
+    entry.bwBtn = bwBtn;
+
     const resetCropBtn = document.createElement('button');
     resetCropBtn.className = 'resetCropBtn';
     resetCropBtn.type = 'button';
@@ -1909,6 +1941,7 @@
       ? { x: Number(data.crop.x) || 50, y: Number(data.crop.y) || 50, zoom: Math.max(1, Number(data.crop.zoom) || 1) }
       : null;
     card.flipped = Boolean(data.flipped);
+    card.bw = Boolean(data.bw);
     card.createdAt = data.createdAt || card.createdAt;
 
     el.style.left = card.x + 'px';
@@ -2026,7 +2059,7 @@
   // Pins' own remove/resize/expand controls stay theirs even while
   // locked turns the pin body itself into "more canvas to pan from".
   function isCardControl(target) {
-    return Boolean(target.closest && target.closest('.remove, a, .handle, .dropdownToggle, .cropBtn, .flipBtn, .resetCropBtn, .cropControls'));
+    return Boolean(target.closest && target.closest('.remove, a, .handle, .dropdownToggle, .cropBtn, .flipBtn, .bwBtn, .resetCropBtn, .cropControls'));
   }
 
   viewport.addEventListener('pointerdown', (e) => {
@@ -2218,7 +2251,7 @@
 
     el.addEventListener('pointerdown', (e) => {
       if (e.target.closest('.remove') || e.target.closest('a') || e.target.closest('.handle') || e.target.closest('.dropdownToggle')
-        || e.target.closest('.cropBtn') || e.target.closest('.flipBtn') || e.target.closest('.resetCropBtn') || e.target.closest('.cropControls')) return;
+        || e.target.closest('.cropBtn') || e.target.closest('.flipBtn') || e.target.closest('.bwBtn') || e.target.closest('.resetCropBtn') || e.target.closest('.cropControls')) return;
       if (locked || isPinching || entry.cropEditing) return;
       e.stopPropagation();
       selectCard(id);

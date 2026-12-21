@@ -274,7 +274,7 @@
   import { startPresence } from './presence.js';
   import { trackCredit, watchUsage } from './usage.js';
   import {
-    collection, addDoc, doc, getDoc, serverTimestamp, query, orderBy, limit, onSnapshot
+    collection, addDoc, doc, getDoc, getDocs, serverTimestamp, query, orderBy, limit, onSnapshot
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
   // ---- admin-only page: adding pins (single link, gallery, or a whole
@@ -459,8 +459,9 @@
 
   async function importPinterestBoard(board, accessToken, buttonEl) {
     const proceed = confirm(
-      `Import pins from "${board.name}"? This pulls up to ${MAX_IMPORT_PAGES * 25} pins in, one time — ` +
-      'it won\u2019t keep syncing new pins added later; run it again to pick those up.'
+      `Import pins from "${board.name}"? This pulls up to ${MAX_IMPORT_PAGES * 25} pins in — ` +
+      'ones you\u2019ve already imported are skipped automatically, but this still won\u2019t keep ' +
+      'syncing live; run it again later to pick up anything newly added.'
     );
     if (!proceed) return;
 
@@ -469,8 +470,25 @@
     addBtn.disabled = true;
     galleryBtn.disabled = true;
     let imported = 0;
+    let skipped = 0;
     let bookmark = null;
     let pages = 0;
+
+    // Build the set of Pinterest pin ids already on the canvas (from any
+    // earlier import run, from this page or viewer.html — same Firestore
+    // collection) so re-running an import only adds genuinely new pins.
+    const existingPinterestIds = new Set();
+    try {
+      await ready;
+      const existingSnap = await getDocs(collection(db, 'pins'));
+      existingSnap.forEach((docSnap) => {
+        const pid = docSnap.data().pinterestId;
+        if (pid) existingPinterestIds.add(pid);
+      });
+    } catch (err) {
+      console.error('Could not check for already-imported pins:', err);
+      // fall through — worst case this run re-imports a few duplicates
+    }
 
     try {
       await ready;
@@ -487,11 +505,13 @@
 
         for (const p of pins) {
           if (!p.image) continue; // nothing to show on the canvas without an image
+          if (p.id && existingPinterestIds.has(p.id)) { skipped += 1; continue; }
           const pos = randomScatter();
           await addDoc(collection(db, 'pins'), {
             url: p.link || '',
             title: p.title || board.name,
             image: p.image,
+            pinterestId: p.id || null,
             x: pos.x,
             y: pos.y,
             width: 260,
@@ -499,6 +519,7 @@
             expanded: false,
             createdAt: serverTimestamp()
           });
+          if (p.id) existingPinterestIds.add(p.id);
           imported += 1;
           setBoardStatus(`Importing "${board.name}" — ${imported} pin${imported === 1 ? '' : 's'}…`);
         }
@@ -509,11 +530,12 @@
       } while (pages < MAX_IMPORT_PAGES);
 
       const more = (pages >= MAX_IMPORT_PAGES && bookmark) ? ' (stopped at the page cap — run it again to continue)' : '';
+      const dupeNote = skipped ? ` (skipped ${skipped} already-imported pin${skipped === 1 ? '' : 's'})` : '';
       setBoardStatus(
         imported
-          ? `Imported ${imported} pin${imported === 1 ? '' : 's'} from "${board.name}"${more}.`
-          : `No importable pins found on "${board.name}".`,
-        imported ? 'ok' : 'error'
+          ? `Imported ${imported} pin${imported === 1 ? '' : 's'} from "${board.name}"${more}${dupeNote}.`
+          : (skipped ? `Nothing new — all ${skipped} pin${skipped === 1 ? '' : 's'} were already imported.` : `No importable pins found on "${board.name}".`),
+        (imported || skipped) ? 'ok' : 'error'
       );
     } catch (err) {
       console.error(err);
