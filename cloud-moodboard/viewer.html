@@ -872,6 +872,10 @@
           <span class="dot dot--pinterest">P</span>
         </button>
         <div id="pinterestBoardsPanel"></div>
+        <button class="menuItem hidden" id="disconnectPinterestBtn" type="button">
+          <span>disconnect Pinterest</span>
+          <span class="dot dot--pinterest">✕</span>
+        </button>
 
         <div class="menuDivider"></div>
 
@@ -947,6 +951,7 @@
   const connectBtn = document.getElementById('connectBtn');
   const connectLabel = document.getElementById('connectLabel');
   const pinterestBoardsPanel = document.getElementById('pinterestBoardsPanel');
+  const disconnectPinterestBtn = document.getElementById('disconnectPinterestBtn');
   const themeBtn = document.getElementById('themeBtn');
   const themeLabel = document.getElementById('themeLabel');
   const themeDot = document.getElementById('themeDot');
@@ -1348,6 +1353,34 @@
     }
   });
 
+  // Clears the shared connection (viewer.html + add.html both read the
+  // same config/pinterestAuth doc) so a different Pinterest account can
+  // be connected afterward. This alone only forgets the stored token —
+  // Pinterest's own OAuth screen will otherwise silently re-authorize
+  // whichever account is still logged into this browser, so switching
+  // accounts also needs logging out of Pinterest (or a private window)
+  // before clicking "connect to Pinterest board" again.
+  disconnectPinterestBtn.addEventListener('click', async () => {
+    const proceed = confirm(
+      'Disconnect this Pinterest account? Pins already on the board stay put — ' +
+      'you can connect a different Pinterest account afterward (log out of Pinterest in ' +
+      'this browser, or use a private window, first, or it\u2019ll just reconnect the same one).'
+    );
+    if (!proceed) return;
+    disconnectPinterestBtn.disabled = true;
+    try {
+      setPinterestBoardsOpen(false);
+      await deleteDoc(doc(db, 'config', 'pinterestAuth'));
+      await refreshPinterestConnectLabel();
+      setStatus('Disconnected from Pinterest.', 'ok');
+    } catch (err) {
+      console.error(err);
+      setStatus('Could not disconnect: ' + err.message, true);
+    } finally {
+      disconnectPinterestBtn.disabled = false;
+    }
+  });
+
   // If we just came back from oauth-callback.html, say so and tidy the
   // URL so a refresh doesn't keep showing the flag.
   (function checkPinterestConnectedFlag() {
@@ -1355,6 +1388,7 @@
     if (params.get('pinterestConnected') === '1') {
       setStatus('Connected to Pinterest — click "connect to Pinterest board" again to pick a board to import.', 'ok');
       history.replaceState({}, document.title, window.location.pathname);
+      refreshPinterestConnectLabel();
     }
   })();
 
@@ -2458,6 +2492,7 @@
       applyLocked();
       setPinterestBoardsOpen(false);
       connectLabel.textContent = 'connect to Pinterest board';
+      disconnectPinterestBtn.classList.add('hidden');
     } else {
       refreshPinterestConnectLabel();
     }
@@ -2469,11 +2504,12 @@
   async function refreshPinterestConnectLabel() {
     try {
       const authData = await getPinterestAuth();
-      connectLabel.textContent = (authData && authData.accessToken)
-        ? 'Pinterest: choose a board'
-        : 'connect to Pinterest board';
+      const connected = Boolean(authData && authData.accessToken);
+      connectLabel.textContent = connected ? 'Pinterest: choose a board' : 'connect to Pinterest board';
+      disconnectPinterestBtn.classList.toggle('hidden', !connected);
     } catch {
       /* ignore — default label stands */
+      disconnectPinterestBtn.classList.add('hidden');
     }
   }
 

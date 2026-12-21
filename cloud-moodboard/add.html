@@ -100,6 +100,22 @@
   }
   button.boardBtn:disabled { opacity: 0.6; }
 
+  .hidden { display: none !important; }
+
+  button.disconnectBtn {
+    width: 100%;
+    max-width: 380px;
+    background: none;
+    border: none;
+    color: #9a9aa6;
+    font-size: 12px;
+    text-decoration: underline;
+    cursor: pointer;
+    padding: 6px 2px;
+    text-align: left;
+  }
+  button.disconnectBtn:disabled { opacity: 0.6; }
+
   /* the board list that appears once you're actually signed in to
      Pinterest — one row per board, with a thumb, name/count, and an
      explicit Import button so nothing imports just from opening it. */
@@ -258,6 +274,7 @@
 <div class="orDivider">or</div>
 <button type="button" class="boardBtn" id="boardBtn">Connect to Pinterest</button>
 <div id="pinterestBoardsPanel"></div>
+<button type="button" class="disconnectBtn hidden" id="disconnectPinterestBtn">Disconnect Pinterest</button>
 <div id="boardStatus"></div>
 
 <div class="recent" id="recentWrap" style="display:none;">
@@ -274,7 +291,7 @@
   import { startPresence } from './presence.js';
   import { trackCredit, watchUsage } from './usage.js';
   import {
-    collection, addDoc, doc, getDoc, getDocs, serverTimestamp, query, orderBy, limit, onSnapshot
+    collection, addDoc, doc, getDoc, getDocs, deleteDoc, serverTimestamp, query, orderBy, limit, onSnapshot
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
   // ---- admin-only page: adding pins (single link, gallery, or a whole
@@ -306,6 +323,7 @@
   const boardBtn = document.getElementById('boardBtn');
   const boardStatusEl = document.getElementById('boardStatus');
   const pinterestBoardsPanel = document.getElementById('pinterestBoardsPanel');
+  const disconnectPinterestBtn = document.getElementById('disconnectPinterestBtn');
   const presenceLine = document.getElementById('presenceLine');
   const usageLine = document.getElementById('usageLine');
 
@@ -768,6 +786,52 @@
     }
   });
 
+  // Quiet label/button refresh — reused on load, after returning from
+  // oauth-callback.html, and after a disconnect, so the UI always
+  // reflects whether config/pinterestAuth actually holds a token right
+  // now, without needing a page reload.
+  async function refreshBoardConnectUI() {
+    try {
+      const authData = await getPinterestAuth();
+      const connected = Boolean(authData && authData.accessToken);
+      boardBtn.textContent = connected ? 'Pinterest: choose a board' : 'Connect to Pinterest';
+      disconnectPinterestBtn.classList.toggle('hidden', !connected);
+    } catch {
+      /* ignore — default label stands */
+      disconnectPinterestBtn.classList.add('hidden');
+    }
+  }
+
+  // Clears the shared connection (viewer.html + add.html both read the
+  // same config/pinterestAuth doc) so a different Pinterest account can
+  // be connected afterward. This alone only forgets the stored token —
+  // Pinterest's own OAuth screen will otherwise silently re-authorize
+  // whichever account is still logged into this browser, so switching
+  // accounts also needs logging out of Pinterest (or a private window)
+  // before clicking "Connect to Pinterest" again.
+  disconnectPinterestBtn.addEventListener('click', async () => {
+    const proceed = confirm(
+      'Disconnect this Pinterest account? Pins already added stay put — ' +
+      'you can connect a different Pinterest account afterward (log out of Pinterest in ' +
+      'this browser, or use a private window, first, or it\u2019ll just reconnect the same one).'
+    );
+    if (!proceed) return;
+    disconnectPinterestBtn.disabled = true;
+    try {
+      await ready;
+      setPinterestBoardsOpen(false);
+      setBoardStatus('');
+      await deleteDoc(doc(db, 'config', 'pinterestAuth'));
+      await refreshBoardConnectUI();
+      setBoardStatus('Disconnected from Pinterest.', 'ok');
+    } catch (err) {
+      console.error(err);
+      setBoardStatus('Could not disconnect: ' + err.message, 'error');
+    } finally {
+      disconnectPinterestBtn.disabled = false;
+    }
+  });
+
   // If we just came back from oauth-callback.html, say so and tidy the
   // URL so a refresh doesn't keep showing the flag.
   (function checkPinterestConnectedFlag() {
@@ -775,14 +839,11 @@
     if (params.get('pinterestConnected') === '1') {
       setBoardStatus('Connected to Pinterest — tap "Connect to Pinterest" again to pick a board to import.', 'ok');
       history.replaceState({}, document.title, window.location.pathname);
+      ready.then(refreshBoardConnectUI);
     }
   })();
 
-  ready.then(() => {
-    getPinterestAuth().then((authData) => {
-      if (authData && authData.accessToken) boardBtn.textContent = 'Pinterest: choose a board';
-    }).catch(() => { /* ignore — default label stands */ });
-  });
+  ready.then(refreshBoardConnectUI);
 
   // Quiet readout of who else is around — full presence list with
   // nicknames lives on the viewer page; this is just a headcount so you
