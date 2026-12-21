@@ -9,8 +9,9 @@
   * { box-sizing: border-box; }
 
   :root {
-    --bg: #111318;
-    --grid-line: rgba(255,255,255,0.14);
+    --bg: #252525;
+    --grid-line: rgba(255,255,255,0.14);  /* dots */
+    --grid-rule: #2d2d2d;                 /* solid grid lines */
     --card-bg: #1b1e26;
     --card-title: #e6e8ec;
     --card-sub: #9aa0ab;
@@ -18,6 +19,7 @@
   html[data-theme="light"] {
     --bg: #eef1f4;
     --grid-line: rgba(0,0,0,0.14);
+    --grid-rule: #e0e3e8;
     --card-bg: #ffffff;
     --card-title: #20242b;
     --card-sub: #5b6470;
@@ -49,6 +51,14 @@
     pointer-events: none;
     background-image: radial-gradient(var(--grid-line) 1.5px, transparent 1.5px);
     background-size: 28px 28px;
+  }
+  /* "grid: lines" — a plain square grid instead of dots. Same tile size
+     and pan/zoom sync as the dots (JS sets background-size/position on
+     #grid, which applies to both gradient layers). */
+  html[data-grid="lines"] #grid {
+    background-image:
+      linear-gradient(to right, var(--grid-rule) 2px, transparent 2px),
+      linear-gradient(to bottom, var(--grid-rule) 2px, transparent 2px);
   }
 
   #world {
@@ -863,6 +873,10 @@
           <span id="settingsLabel">layout: row</span>
           <span class="dot">↔</span>
         </button>
+        <button class="menuItem" id="gridStyleBtn" type="button">
+          <span id="gridStyleLabel">grid: dots</span>
+          <span class="dot" id="gridStyleDot">⋯</span>
+        </button>
         <button class="menuItem" id="themeBtn" type="button">
           <span id="themeLabel">dark mode</span>
           <span class="dot" id="themeDot">🌙</span>
@@ -1134,6 +1148,27 @@
     applyTheme(next);
     saveTheme(next);
   });
+
+  // ---- grid style: dots (default) or plain lines. A per-device viewing
+  // preference like the theme, so it lives in localStorage too.
+  const gridStyleBtn = document.getElementById('gridStyleBtn');
+  const gridStyleLabel = document.getElementById('gridStyleLabel');
+  const gridStyleDot = document.getElementById('gridStyleDot');
+  function applyGridStyle(name) {
+    document.documentElement.dataset.grid = name;
+    gridStyleLabel.textContent = name === 'lines' ? 'grid: lines' : 'grid: dots';
+    gridStyleDot.textContent = name === 'lines' ? '▦' : '⋯';
+  }
+  function loadGridStyle() {
+    try { return localStorage.getItem('mood-viewer-grid') === 'lines' ? 'lines' : 'dots'; }
+    catch { return 'dots'; }
+  }
+  gridStyleBtn.addEventListener('click', () => {
+    const next = document.documentElement.dataset.grid === 'lines' ? 'dots' : 'lines';
+    applyGridStyle(next);
+    try { localStorage.setItem('mood-viewer-grid', next); } catch { /* ignore */ }
+  });
+  applyGridStyle(loadGridStyle());
 
   // ---- Real Pinterest OAuth connection: sign in, list your boards,
   // one-time import a board's pins. Admin-only (see applyAdminUI above) —
