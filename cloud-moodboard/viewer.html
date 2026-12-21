@@ -464,6 +464,15 @@
   /* the status/presence rows and the admin form were styled for the
      old full-width panel below the toolbar; keep them readable at the
      dropdown's own width instead of forcing it wide */
+  #settingsMenu #projectNameLine {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--card-title);
+    padding: 0 4px 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   #settingsMenu #syncBadge,
   #settingsMenu #multiPinningBadge,
   #settingsMenu #presenceBadge,
@@ -852,12 +861,17 @@
     </button>
 
     <div id="toolbarButtons">
+    <a class="pill glassBtn glassBtn--gallery" id="galleryLink" href="./gallery.html" title="All projects">
+      <span>projects</span>
+      <img class="dot" src="./icons/gallery.svg?v=1" alt="" />
+    </a>
     <div id="settingsWrap">
       <button class="pill glassBtn glassBtn--settings" id="settingsBtn" type="button" title="Settings">
         <span>settings</span>
         <img class="dot" id="settingsDot" src="./icons/settings.svg?v=2" alt="" />
       </button>
       <div id="settingsMenu">
+        <div id="projectNameLine">📁 <span id="projectName">…</span></div>
         <div id="syncBadge"><span class="led"></span><span id="syncText">Connecting…</span></div>
         <div id="multiPinningBadge">🔀 MultiPinning — someone else is on this board right now</div>
         <div id="presenceBadge"><span>👀</span><span id="presenceLabel">1 online</span></div>
@@ -944,8 +958,23 @@
   import { startPresence } from './presence.js';
   import { watchUsage } from './usage.js';
   import {
+    MAIN_PROJECT_ID, MAIN_PROJECT_NAME, projectRef, pinsQueryFor, rememberCurrentProject,
+    ensureMainProject, migrateLegacyPins, setQuickAddTarget
+  } from './projects.js';
+  import {
     collection, doc, addDoc, setDoc, getDoc, updateDoc, deleteDoc, onSnapshot, getDocs, writeBatch, serverTimestamp
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+
+  // ---- which project (board) is this? ----
+  // The board always belongs to one project, picked in gallery.html.
+  // No ?project= in the URL (an old bookmark, or the bare viewer link)
+  // means "go pick one" — the gallery is the app's home screen now.
+  const PROJECT_ID = new URLSearchParams(window.location.search).get('project');
+  if (!PROJECT_ID) {
+    window.location.replace('./gallery.html');
+    throw new Error('No project selected — redirecting to the gallery.');
+  }
+  rememberCurrentProject(PROJECT_ID);
   import {
     onAuthStateChanged, signInWithEmailAndPassword, signInAnonymously, signOut
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
@@ -970,6 +999,8 @@
   const themeLabel = document.getElementById('themeLabel');
   const themeDot = document.getElementById('themeDot');
   const fitBtn = document.getElementById('fitBtn');
+  document.getElementById('addLink').href = `./add.html?project=${encodeURIComponent(PROJECT_ID)}`;
+  const projectNameEl = document.getElementById('projectName');
   const syncBadge = document.getElementById('syncBadge');
   const syncText = document.getElementById('syncText');
   const presenceBadge = document.getElementById('presenceBadge');
@@ -1118,7 +1149,7 @@
 
   function loadTransform() {
     try {
-      const raw = localStorage.getItem('mood-viewer-transform');
+      const raw = localStorage.getItem(`mood-viewer-transform:${PROJECT_ID}`);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed.scale === 'number') transform = parsed;
@@ -1126,7 +1157,7 @@
     } catch { /* ignore */ }
   }
   function saveTransform() {
-    try { localStorage.setItem('mood-viewer-transform', JSON.stringify(transform)); } catch { /* ignore */ }
+    try { localStorage.setItem(`mood-viewer-transform:${PROJECT_ID}`, JSON.stringify(transform)); } catch { /* ignore */ }
   }
 
   function applyTheme(name) {
@@ -1210,7 +1241,7 @@
   function startPinterestOAuth() {
     const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
     sessionStorage.setItem('pinterest-oauth-state', state);
-    sessionStorage.setItem('pinterest-oauth-return', './viewer.html');
+    sessionStorage.setItem('pinterest-oauth-return', `./viewer.html?project=${encodeURIComponent(PROJECT_ID)}`);
     const authorizeUrl = `https://www.pinterest.com/oauth/?${new URLSearchParams({
       client_id: PINTEREST_CLIENT_ID,
       redirect_uri: PINTEREST_REDIRECT_URI,
@@ -1302,7 +1333,7 @@
     // pins instead of piling up duplicates every time.
     const existingPinterestIds = new Set();
     try {
-      const existingSnap = await getDocs(collection(db, 'pins'));
+      const existingSnap = await getDocs(pinsQueryFor(PROJECT_ID));
       existingSnap.forEach((docSnap) => {
         const pid = docSnap.data().pinterestId;
         if (pid) existingPinterestIds.add(pid);
@@ -1333,6 +1364,7 @@
             title: p.title || board.name,
             image: p.image,
             pinterestId: p.id || null,
+            projectId: PROJECT_ID,
             x: pos.x,
             y: pos.y,
             width: 260,
@@ -1422,7 +1454,7 @@
     const params = new URLSearchParams(window.location.search);
     if (params.get('pinterestConnected') === '1') {
       setStatus('Connected to Pinterest — click "connect to Pinterest board" again to pick a board to import.', 'ok');
-      history.replaceState({}, document.title, window.location.pathname);
+      history.replaceState({}, document.title, `${window.location.pathname}?project=${encodeURIComponent(PROJECT_ID)}`);
       refreshPinterestConnectLabel();
     }
   })();
@@ -2066,9 +2098,9 @@
   clearBtn.addEventListener('click', async () => {
     if (locked) { setStatus('Turn off viewer mode to clear the board.'); return; }
     if (cardEls.size === 0) return;
-    if (!confirm('Clear all pins from the shared board? This removes them for every device.')) return;
+    if (!confirm('Clear all pins from this project? This removes them for every device.')) return;
     try {
-      const snap = await getDocs(collection(db, 'pins'));
+      const snap = await getDocs(pinsQueryFor(PROJECT_ID));
       const batch = writeBatch(db);
       snap.forEach((d) => batch.delete(d.ref));
       await batch.commit();
@@ -2242,6 +2274,7 @@
       url: image,
       title: title || 'Dropped image',
       image,
+      projectId: PROJECT_ID,
       x: Math.round(worldX - DEFAULT_WIDTH / 2),
       y: Math.round(worldY - DEFAULT_HEIGHT / 2),
       width: DEFAULT_WIDTH,
@@ -2464,8 +2497,23 @@
 
   ready
     .then(() => {
+      onSnapshot(projectRef(PROJECT_ID), (snap) => {
+        if (snap.exists()) {
+          const name = snap.data().name || 'Untitled project';
+          projectNameEl.textContent = name;
+          document.title = `${name} — Mood Board`;
+        } else if (PROJECT_ID === MAIN_PROJECT_ID) {
+          // Main board before its doc exists (first admin visit creates it)
+          projectNameEl.textContent = MAIN_PROJECT_NAME;
+          document.title = `${MAIN_PROJECT_NAME} — Mood Board`;
+        } else {
+          setStatus('This project was deleted — taking you back to the gallery.', true);
+          setTimeout(() => window.location.replace('./gallery.html'), 1500);
+        }
+      }, () => { /* name is cosmetic — ignore */ });
+
       onSnapshot(
-        collection(db, 'pins'),
+        pinsQueryFor(PROJECT_ID),
         (snap) => {
           setSyncState('live', snap.empty ? 'Live — board is empty' : 'Live');
           syncCards(snap);
@@ -2530,7 +2578,25 @@
       disconnectPinterestBtn.classList.add('hidden');
     } else {
       refreshPinterestConnectLabel();
+      runAdminProjectSetup();
     }
+  }
+
+  // Admin-only, once per page load: make sure the Main board exists,
+  // move pre-projects pins into it, and point Android quick-add at the
+  // project that's open right now.
+  let adminProjectSetupDone = false;
+  async function runAdminProjectSetup() {
+    if (adminProjectSetupDone) return;
+    adminProjectSetupDone = true;
+    try {
+      await ensureMainProject();
+      const moved = await migrateLegacyPins();
+      if (moved) setStatus(`Moved ${moved} older pin${moved === 1 ? '' : 's'} into the Main board.`);
+    } catch (err) {
+      console.error('Project setup failed:', err);
+    }
+    setQuickAddTarget(PROJECT_ID);
   }
 
   // Quiet label refresh — not critical to anything, so a failed read

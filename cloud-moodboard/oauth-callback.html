@@ -150,7 +150,8 @@
       setStatus('Connected! Taking you back…');
       finish(true);
       setTimeout(() => {
-        window.location.href = `${returnPath}?pinterestConnected=1`;
+        // returnPath may already carry ?project=… — append, don't clobber
+        window.location.href = `${returnPath}${returnPath.includes('?') ? '&' : '?'}pinterestConnected=1`;
       }, 900);
     } catch (err) {
       console.error(err);

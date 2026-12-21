@@ -30,6 +30,23 @@
 //                                      expects it in a public URL), so
 //                                      it's a plain constant below instead.
 //
+//
+//   ---- for the Android "share a pin straight onto the board" shortcut ----
+//   QUICK_ADD_KEY        (Encrypted)  a long random string; the HTTP
+//                                      Shortcuts app sends it in the
+//                                      X-Quick-Add-Key header. Separate
+//                                      from APP_TOKEN on purpose: that one
+//                                      is visible in the pages' JS, this
+//                                      one only ever lives on your phone.
+//   ADMIN_EMAIL          (Encrypted)  the board admin's Firebase email
+//   ADMIN_PASSWORD       (Encrypted)  the board admin's Firebase password
+//                                      (the Worker signs in as admin so
+//                                      the existing Firestore rules —
+//                                      pins are admin-write only — still
+//                                      apply; nothing is loosened)
+//   FIREBASE_API_KEY     (Plaintext)  apiKey from firebase-config.js
+//   FIREBASE_PROJECT_ID  (Plaintext)  projectId from firebase-config.js
+//
 // None of these values live in this file — they're injected at runtime as
 // `env.LOBSTR_API_KEY` / `env.APP_TOKEN` / `env.SOCIALFETCH_API_KEY` /
 // `env.PINTEREST_CLIENT_SECRET`.
@@ -263,6 +280,228 @@ async function handlePinterestBoardPins(body, env, origin) {
   return json({ pins, bookmark: data.bookmark || null }, 200, origin);
 }
 
+// ---------------------------------------------------------------------
+// Quick add: share a Pinterest pin from the Android share menu (via the
+// HTTP Shortcuts app) and it lands on the board without opening it.
+//
+// Flow: shared text -> first URL in it -> follow pin.it redirect ->
+// pin id -> title/image (free: the pin page's og: tags; fallback:
+// Lobstr) -> skip if that pinterestId is already on the board -> sign
+// in to Firebase as admin -> write the pin doc via Firestore REST.
+// Replies in plain text so HTTP Shortcuts can show it as a toast.
+// ---------------------------------------------------------------------
+
+function text(body, status) {
+  return new Response(body, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+}
+
+function firstUrl(str) {
+  const m = String(str || '').match(/https?:\/\/[^\s"'<>]+/i);
+  return m ? m[0] : '';
+}
+
+function decodeEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+}
+
+function metaContent(html, prop) {
+  const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']*)["']`, 'i');
+  const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${prop}["']`, 'i');
+  const m = html.match(re1) || html.match(re2);
+  return m ? decodeEntities(m[1]) : '';
+}
+
+// pin.it short links redirect to pinterest.com/pin/<id>/... — fetch()
+// follows the redirect and res.url is where it ended up. The page body
+// usually carries og:title / og:image too, which saves a paid lookup.
+async function resolvePin(sharedUrl) {
+  let res;
+  try {
+    res = await fetch(sharedUrl, {
+      redirect: 'follow',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; facebookexternalhit/1.1)' }
+    });
+  } catch {
+    return { id: '', title: '', image: '' };
+  }
+  const finalUrl = res.url || sharedUrl;
+  const idMatch = finalUrl.match(/\/pin\/(\d+)/) || sharedUrl.match(/\/pin\/(\d+)/);
+  const html = res.ok ? await res.text().catch(() => '') : '';
+  return {
+    id: idMatch ? idMatch[1] : '',
+    title: metaContent(html, 'og:title') || metaContent(html, 'og:description'),
+    image: metaContent(html, 'og:image')
+  };
+}
+
+async function lobstrLookup(pin, env) {
+  if (!env.LOBSTR_API_KEY) return null;
+  try {
+    const res = await fetch('https://api.lobstr.io/v2/run', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${env.LOBSTR_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: 'pinterest', operation: 'pins/get', options: { pin } })
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const r = (data.results && data.results[0]) || null;
+    if (!r) return null;
+    return { title: r.title || r.description || '', image: (r.image && r.image.url) || '' };
+  } catch {
+    return null;
+  }
+}
+
+async function firebaseAdminToken(env) {
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${env.FIREBASE_API_KEY}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: env.ADMIN_EMAIL, password: env.ADMIN_PASSWORD, returnSecureToken: true })
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.idToken) {
+    throw new Error('Firebase admin sign-in failed' + (data.error && data.error.message ? ` (${data.error.message})` : ''));
+  }
+  return data.idToken;
+}
+
+function firestoreBase(env) {
+  return `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+}
+
+// Which project shared pins go into: the one the admin most recently
+// opened (viewer.html writes config/quickAdd). Falls back to the Main
+// board if nothing's set yet or that project has since been deleted.
+async function quickAddProject(idToken, env) {
+  const headers = { 'Authorization': `Bearer ${idToken}` };
+  try {
+    const res = await fetch(`${firestoreBase(env)}/config/quickAdd`, { headers });
+    if (!res.ok) return 'main';
+    const data = await res.json();
+    const id = data.fields && data.fields.projectId && data.fields.projectId.stringValue;
+    if (!id || id === 'main') return 'main';
+    const exists = await fetch(`${firestoreBase(env)}/projects/${encodeURIComponent(id)}`, { headers });
+    return exists.ok ? id : 'main';
+  } catch {
+    return 'main';
+  }
+}
+
+async function pinAlreadyOnBoard(pinterestId, projectId, idToken, env) {
+  const eq = (fieldPath, value) => ({ fieldFilter: { field: { fieldPath }, op: 'EQUAL', value: { stringValue: value } } });
+  const res = await fetch(`${firestoreBase(env)}:runQuery`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'pins' }],
+        where: { compositeFilter: { op: 'AND', filters: [eq('pinterestId', pinterestId), eq('projectId', projectId)] } },
+        limit: 1
+      }
+    })
+  });
+  if (!res.ok) return false; // can't tell — better a rare duplicate than a lost pin
+  const rows = await res.json().catch(() => []);
+  return Array.isArray(rows) && rows.some((r) => r.document);
+}
+
+function randomDocId() {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(20));
+  return Array.from(bytes, (b) => chars[b % chars.length]).join('');
+}
+
+async function writePin(pin, idToken, env) {
+  const docName = `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/pins/${randomDocId()}`;
+  // Same fields (and same scatter area) as add.html's own adds, so the
+  // viewer treats it exactly like any other pin; Sort tidies it later.
+  const fields = {
+    url: { stringValue: pin.url },
+    title: { stringValue: pin.title },
+    image: { stringValue: pin.image },
+    pinterestId: pin.id ? { stringValue: pin.id } : { nullValue: null },
+    projectId: { stringValue: pin.projectId },
+    x: { integerValue: String(Math.round(340 + Math.random() * 900)) },
+    y: { integerValue: String(Math.round(60 + Math.random() * 700)) },
+    width: { integerValue: '260' },
+    height: { integerValue: '190' },
+    expanded: { booleanValue: false }
+  };
+  const res = await fetch(
+    `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents:commit`,
+    {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        writes: [{
+          update: { name: docName, fields },
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          currentDocument: { exists: false }
+        }]
+      })
+    }
+  );
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Firestore write failed (${res.status}) ${detail.slice(0, 200)}`);
+  }
+}
+
+async function handleQuickAdd(request, env) {
+  if (!env.QUICK_ADD_KEY || request.headers.get('X-Quick-Add-Key') !== env.QUICK_ADD_KEY) {
+    return text('Not authorized — check the X-Quick-Add-Key header in the shortcut.', 401);
+  }
+  for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID']) {
+    if (!env[k]) return text(`Worker is missing ${k} — add it in the Cloudflare dashboard.`, 500);
+  }
+
+  // Accept JSON {"text": "..."} or a raw text body — whatever the
+  // shortcut sends, as long as there's a Pinterest link somewhere in it.
+  const raw = await request.text().catch(() => '');
+  let shared = raw;
+  try { const j = JSON.parse(raw); shared = j.text || j.url || raw; } catch { /* raw text */ }
+
+  const url = firstUrl(shared);
+  if (!url || !/pinterest\.|pin\.it/i.test(url)) {
+    return text('No Pinterest link found in what was shared.', 400);
+  }
+
+  const resolved = await resolvePin(url);
+  let { title, image } = resolved;
+  if (!image) {
+    const viaLobstr = await lobstrLookup(resolved.id ? `https://www.pinterest.com/pin/${resolved.id}/` : url, env);
+    if (viaLobstr) {
+      image = viaLobstr.image;
+      title = title || viaLobstr.title;
+    }
+  }
+  if (!image) return text('Couldn\u2019t get an image for that pin — try adding it from the app.', 502);
+
+  try {
+    const idToken = await firebaseAdminToken(env);
+    const projectId = await quickAddProject(idToken, env);
+    if (resolved.id && await pinAlreadyOnBoard(resolved.id, projectId, idToken, env)) {
+      return text('Already on your board \u2713', 200);
+    }
+    await writePin({
+      id: resolved.id,
+      projectId,
+      url: resolved.id ? `https://www.pinterest.com/pin/${resolved.id}/` : url,
+      title: (title || 'Pinterest pin').slice(0, 300),
+      image
+    }, idToken, env);
+  } catch (err) {
+    return text('Couldn\u2019t add it: ' + err.message, 502);
+  }
+
+  return text('Added to your mood board \u2713', 200);
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get('Origin') || '';
@@ -272,6 +511,12 @@ export default {
     }
     if (request.method !== 'POST') {
       return json({ error: 'POST only' }, 405, origin);
+    }
+
+    // Phone shortcut, not a browser page — has its own key (header
+    // X-Quick-Add-Key), so it's handled before the page APP_TOKEN gate.
+    if (new URL(request.url).pathname === '/quick-add') {
+      return handleQuickAdd(request, env);
     }
 
     // Lightweight gate, not real security: this token is visible in

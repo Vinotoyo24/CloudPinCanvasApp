@@ -42,6 +42,26 @@
     display: flex;
     gap: 8px;
   }
+  .projectPick {
+    width: 100%;
+    max-width: 380px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 14px;
+    font-size: 13px;
+    color: #9aa0ab;
+  }
+  .projectPick select {
+    flex: 1;
+    min-width: 0;
+    background: #1b1e26;
+    border: 1px solid #343945;
+    border-radius: 10px;
+    padding: 11px 12px;
+    color: #e6e8ec;
+    font-size: 15px;
+  }
   input[type=text] {
     flex: 1;
     background: #1b1e26;
@@ -261,6 +281,10 @@
 <h1>Add to Mood Board</h1>
 <p class="hint">Paste a Pinterest pin link (or any link). It's pushed straight to the shared board — open the viewer on your other device and it'll already be there.</p>
 
+<label class="projectPick">Project
+  <select id="projectSelect"><option value="main">Main board</option></select>
+</label>
+
 <form id="addForm">
   <input id="urlInput" type="text" placeholder="https://pin.it/..." autocomplete="off" inputmode="url" autocapitalize="off" autocorrect="off" />
   <button class="add" id="addBtn" type="submit">Add</button>
@@ -282,7 +306,7 @@
   <div id="recentList"></div>
 </div>
 
-<a class="viewerLink" href="./viewer.html">Open the board viewer →</a>
+<a class="viewerLink" id="viewerLink" href="./gallery.html">Open the board →</a>
 <div id="presenceLine"></div>
 <div id="usageLine"></div>
 
@@ -293,6 +317,7 @@
   import {
     collection, addDoc, doc, getDoc, getDocs, deleteDoc, serverTimestamp, query, orderBy, limit, onSnapshot
   } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+  import { MAIN_PROJECT_ID, MAIN_PROJECT_NAME, pinsQueryFor, lastProject, rememberCurrentProject } from './projects.js';
 
   // ---- admin-only page: adding pins (single link, gallery, or a whole
   // board) is now an admin action, not something any visitor with this
@@ -307,7 +332,7 @@
   await ready;
   const isAdmin = Boolean(auth.currentUser && auth.currentUser.providerData.some((p) => p.providerId === 'password'));
   if (!isAdmin) {
-    window.location.replace('./viewer.html');
+    window.location.replace('./gallery.html');
   } else {
     document.body.classList.remove('gatecheck');
   }
@@ -326,6 +351,38 @@
   const disconnectPinterestBtn = document.getElementById('disconnectPinterestBtn');
   const presenceLine = document.getElementById('presenceLine');
   const usageLine = document.getElementById('usageLine');
+
+  // ---- which project new pins go into ----
+  // Defaults to ?project= (when opened from a board's "add a pin"),
+  // otherwise the last project opened in this browser. The Android
+  // share sheet lands here too, so shared pins follow the same rule.
+  const projectSelect = document.getElementById('projectSelect');
+  const viewerLink = document.getElementById('viewerLink');
+  let currentProjectId = new URLSearchParams(window.location.search).get('project') || lastProject();
+  function syncViewerLink() {
+    viewerLink.href = `./viewer.html?project=${encodeURIComponent(currentProjectId)}`;
+  }
+  projectSelect.addEventListener('change', () => {
+    currentProjectId = projectSelect.value;
+    rememberCurrentProject(currentProjectId);
+    syncViewerLink();
+  });
+  onSnapshot(collection(db, 'projects'), (snap) => {
+    const projects = snap.docs.map((d) => ({ id: d.id, name: d.data().name || 'Untitled project' }));
+    if (!projects.some((p) => p.id === MAIN_PROJECT_ID)) projects.push({ id: MAIN_PROJECT_ID, name: MAIN_PROJECT_NAME });
+    projects.sort((a, b) => (a.id === MAIN_PROJECT_ID ? -1 : b.id === MAIN_PROJECT_ID ? 1 : a.name.localeCompare(b.name)));
+    if (!projects.some((p) => p.id === currentProjectId)) currentProjectId = MAIN_PROJECT_ID; // deleted/unknown
+    projectSelect.innerHTML = '';
+    for (const p of projects) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      projectSelect.appendChild(opt);
+    }
+    projectSelect.value = currentProjectId;
+    syncViewerLink();
+  }, () => { /* keep the Main board fallback option */ });
+  syncViewerLink();
 
   function setStatus(msg, kind) {
     statusEl.textContent = msg || '';
@@ -408,7 +465,7 @@
   function startPinterestOAuth() {
     const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
     sessionStorage.setItem('pinterest-oauth-state', state);
-    sessionStorage.setItem('pinterest-oauth-return', './add.html');
+    sessionStorage.setItem('pinterest-oauth-return', `./add.html?project=${encodeURIComponent(currentProjectId)}`);
     const authorizeUrl = `https://www.pinterest.com/oauth/?${new URLSearchParams({
       client_id: PINTEREST_CLIENT_ID,
       redirect_uri: PINTEREST_REDIRECT_URI,
@@ -498,7 +555,7 @@
     const existingPinterestIds = new Set();
     try {
       await ready;
-      const existingSnap = await getDocs(collection(db, 'pins'));
+      const existingSnap = await getDocs(pinsQueryFor(currentProjectId));
       existingSnap.forEach((docSnap) => {
         const pid = docSnap.data().pinterestId;
         if (pid) existingPinterestIds.add(pid);
@@ -530,6 +587,7 @@
             title: p.title || board.name,
             image: p.image,
             pinterestId: p.id || null,
+            projectId: currentProjectId,
             x: pos.x,
             y: pos.y,
             width: 260,
@@ -704,6 +762,7 @@
         url: normalized,
         title: preview.title,
         image,
+        projectId: currentProjectId,
         x: pos.x,
         y: pos.y,
         width: 260,
@@ -742,6 +801,7 @@
           url: dataUrl,
           title: file.name,
           image: dataUrl,
+          projectId: currentProjectId,
           x: pos.x,
           y: pos.y,
           width: 260,

@@ -1,0 +1,904 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Mood Boards</title>
+<link rel="icon" href="./icons/icon-192.png" />
+<script>
+  // apply the saved theme before first paint (same key as the viewer)
+  try { if (localStorage.getItem('mood-viewer-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) {}
+</script>
+<style>
+  * { box-sizing: border-box; }
+  :root {
+    --bg: #252525;
+    --header-bg: rgba(37, 37, 37, 0.86);
+    --text: #f2f2f2;
+    --sub: #8d8d8d;
+    --thumb-bg: #1b1b1b;
+    --sheet-bg: #2f2f2f;
+    --sheet-line: rgba(255, 255, 255, 0.08);
+    --accent: #3b82f6;
+    --danger: #ef4444;
+  }
+  html[data-theme="light"] {
+    --bg: #eef1f4;
+    --header-bg: rgba(238, 241, 244, 0.86);
+    --text: #20242b;
+    --sub: #6b7280;
+    --thumb-bg: #dfe3e8;
+    --sheet-bg: #ffffff;
+    --sheet-line: rgba(0, 0, 0, 0.08);
+  }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, sans-serif;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: max(14px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) 14px max(24px, env(safe-area-inset-left));
+    background: var(--header-bg);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+  }
+  h1 { margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
+  .actions { display: flex; align-items: center; gap: 18px; }
+  .actions button {
+    background: none;
+    border: none;
+    color: var(--text);
+    font-size: 15px;
+    padding: 6px 2px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .actions button.plus { font-size: 30px; line-height: 20px; font-weight: 300; padding: 0 2px 4px; }
+  .actions button.danger { color: var(--danger); font-weight: 600; }
+  .actions button:disabled { opacity: 0.35; cursor: default; }
+  .hidden { display: none !important; }
+
+  #grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 34px 28px;
+    padding: 14px max(24px, env(safe-area-inset-right)) 60px max(24px, env(safe-area-inset-left));
+  }
+  @media (max-width: 520px) {
+    #grid { grid-template-columns: repeat(2, 1fr); gap: 24px 16px; padding-left: 16px; padding-right: 16px; }
+    h1 { font-size: 22px; }
+    .actions { gap: 14px; }
+  }
+
+  .card { cursor: pointer; position: relative; touch-action: manipulation; }
+  .thumb {
+    position: relative;
+    aspect-ratio: 4 / 3;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--thumb-bg);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+  }
+  .card:active .thumb { transform: scale(0.97); }
+  .thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    -webkit-user-drag: none;
+    -webkit-touch-callout: none;
+    pointer-events: none;
+  }
+  /* minmax(0, 1fr) so tall images can't stretch one row and squash the other */
+  .thumb.collage {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .thumb.collage img { min-height: 0; min-width: 0; }
+  .thumb .empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--sub);
+    font-size: 12px;
+  }
+  .card .name {
+    margin-top: 9px;
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .card .meta { margin-top: 2px; font-size: 11px; color: var(--sub); }
+
+  /* select mode */
+  .card .check {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid #fff;
+    background: rgba(0, 0, 0, 0.35);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 800;
+  }
+  body.selecting .card .check { display: flex; }
+  body.selecting .card.locked .check { opacity: 0.35; }
+  .card.selected .check { background: var(--accent); border-color: var(--accent); }
+  .card.selected .thumb { box-shadow: 0 0 0 3px var(--accent); }
+
+  #emptyState { text-align: center; color: var(--sub); padding: 80px 20px; font-size: 14px; }
+
+  /* sheets / dialogs */
+  #scrim {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 20;
+    display: none;
+  }
+  #scrim.open { display: block; }
+  .sheet {
+    position: fixed;
+    left: 50%;
+    bottom: max(16px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    width: min(420px, calc(100% - 24px));
+    max-height: 78vh;
+    overflow-y: auto;
+    background: var(--sheet-bg);
+    border-radius: 16px;
+    z-index: 21;
+    display: none;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+  }
+  .sheet.open { display: block; }
+  .sheet h2 {
+    margin: 0;
+    padding: 16px 18px 10px;
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sheet .row {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
+    border-top: 1px solid var(--sheet-line);
+    color: var(--text);
+    font-size: 15px;
+    padding: 14px 18px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .sheet .row.danger { color: var(--danger); }
+  .sheet .row:disabled { opacity: 0.4; cursor: default; }
+  .sheet .note { padding: 0 18px 12px; font-size: 12px; color: var(--sub); }
+  .sheet input[type="text"] {
+    display: block;
+    width: calc(100% - 36px);
+    margin: 4px 18px 14px;
+    padding: 11px 12px;
+    font-size: 15px;
+    border-radius: 10px;
+    border: 1px solid var(--sheet-line);
+    background: var(--bg);
+    color: var(--text);
+    font-family: inherit;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  .sheet .buttons { display: flex; border-top: 1px solid var(--sheet-line); }
+  .sheet .buttons button {
+    flex: 1;
+    background: none;
+    border: none;
+    color: var(--text);
+    font-size: 15px;
+    padding: 14px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .sheet .buttons button + button { border-left: 1px solid var(--sheet-line); }
+  .sheet .buttons button.primary { color: var(--accent); font-weight: 700; }
+
+  .coverGrid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    padding: 0 18px 14px;
+  }
+  .coverGrid button {
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 6px;
+    overflow: hidden;
+    aspect-ratio: 1;
+    background: var(--thumb-bg);
+    cursor: pointer;
+  }
+  .coverGrid button.current { border-color: var(--accent); }
+  .coverGrid img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+
+  .boardRow {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border-top: 1px solid var(--sheet-line);
+    padding: 10px 18px;
+  }
+  .boardRow img, .boardRow .noimg {
+    width: 40px;
+    height: 40px;
+    border-radius: 6px;
+    object-fit: cover;
+    background: var(--thumb-bg);
+    flex-shrink: 0;
+  }
+  .boardRow .info { flex: 1; min-width: 0; }
+  .boardRow .info .n { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .boardRow .info .c { font-size: 11px; color: var(--sub); }
+  .boardRow button {
+    background: #e60023;
+    color: #fff;
+    border: none;
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .boardRow button:disabled { opacity: 0.5; }
+
+  #toast {
+    position: fixed;
+    left: 50%;
+    bottom: max(24px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    max-width: calc(100% - 32px);
+    background: rgba(20, 20, 20, 0.92);
+    color: #fff;
+    font-size: 13px;
+    padding: 10px 16px;
+    border-radius: 999px;
+    z-index: 30;
+    display: none;
+    text-align: center;
+  }
+  #toast.show { display: block; }
+  #toast.error { background: rgba(127, 29, 29, 0.95); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Mood Boards</h1>
+  <div class="actions">
+    <button type="button" id="selectBtn" class="hidden">Select</button>
+    <button type="button" id="importBtn" class="hidden">Import</button>
+    <button type="button" id="newBtn" class="plus hidden" title="New project" aria-label="New project">+</button>
+    <button type="button" id="deleteSelectedBtn" class="danger hidden" disabled>Delete</button>
+    <button type="button" id="doneBtn" class="hidden">Done</button>
+  </div>
+</header>
+
+<main id="grid"></main>
+<div id="emptyState" class="hidden">Loading projects…</div>
+
+<div id="scrim"></div>
+
+<div class="sheet" id="menuSheet">
+  <h2 id="menuTitle"></h2>
+  <button type="button" class="row" id="menuOpen">Open</button>
+  <button type="button" class="row" id="menuRename">Rename</button>
+  <button type="button" class="row" id="menuCover">Change cover</button>
+  <button type="button" class="row danger" id="menuDelete">Delete</button>
+  <div class="note hidden" id="menuMainNote">The Main board can be renamed but not deleted — it's where shared pins land if their project is gone.</div>
+  <button type="button" class="row" id="menuCancel">Cancel</button>
+</div>
+
+<div class="sheet" id="nameSheet">
+  <h2 id="nameTitle">New project</h2>
+  <input type="text" id="nameInput" maxlength="80" placeholder="Project name" autocomplete="off" />
+  <div class="buttons">
+    <button type="button" id="nameCancel">Cancel</button>
+    <button type="button" class="primary" id="nameSave">Create</button>
+  </div>
+</div>
+
+<div class="sheet" id="coverSheet">
+  <h2>Choose a cover</h2>
+  <button type="button" class="row" id="coverCollage">Use latest pins (collage)</button>
+  <div class="note" id="coverNote">Or pick one pin:</div>
+  <div class="coverGrid" id="coverGrid"></div>
+  <button type="button" class="row" id="coverCancel">Cancel</button>
+</div>
+
+<div class="sheet" id="importSheet">
+  <h2>Import a Pinterest board</h2>
+  <div class="note">Each board becomes a new project with up to 100 of its pins.</div>
+  <div id="importList"></div>
+  <button type="button" class="row" id="importDisconnect">Disconnect Pinterest</button>
+  <button type="button" class="row" id="importCancel">Close</button>
+</div>
+
+<div id="toast"></div>
+
+<script type="module">
+  import { ready, db, auth } from './firebase-config.js';
+  import {
+    MAIN_PROJECT_ID, MAIN_PROJECT_NAME, projectRef, pinProjectId, timestampMillis,
+    ensureMainProject, migrateLegacyPins, deleteProject
+  } from './projects.js';
+  import {
+    collection, doc, addDoc, setDoc, getDoc, deleteDoc, onSnapshot, serverTimestamp
+  } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+  import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+
+  const gridEl = document.getElementById('grid');
+  const emptyState = document.getElementById('emptyState');
+  const selectBtn = document.getElementById('selectBtn');
+  const importBtn = document.getElementById('importBtn');
+  const newBtn = document.getElementById('newBtn');
+  const deleteSelectedBtn = document.getElementById('deleteSelectedBtn');
+  const doneBtn = document.getElementById('doneBtn');
+  const scrim = document.getElementById('scrim');
+  const toastEl = document.getElementById('toast');
+
+  let isAdmin = false;
+  let projectDocs = new Map();   // id -> project data
+  let pinsByProject = new Map(); // id -> [{ id, image, createdAt }] newest first
+  let projectsLoaded = false;
+  let pinsLoaded = false;
+  let selecting = false;
+  const selectedIds = new Set();
+
+  // ---------- helpers ----------
+  let toastTimer = null;
+  function toast(msg, isError) {
+    toastEl.textContent = msg;
+    toastEl.classList.toggle('error', Boolean(isError));
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), isError ? 5000 : 3000);
+  }
+
+  let openSheetEl = null;
+  function openSheet(el) {
+    closeSheet();
+    openSheetEl = el;
+    el.classList.add('open');
+    scrim.classList.add('open');
+  }
+  function closeSheet() {
+    if (openSheetEl) openSheetEl.classList.remove('open');
+    openSheetEl = null;
+    scrim.classList.remove('open');
+  }
+  scrim.addEventListener('click', closeSheet);
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+  function projectName(id) {
+    const p = projectDocs.get(id);
+    if (p && p.name) return p.name;
+    return id === MAIN_PROJECT_ID ? MAIN_PROJECT_NAME : 'Untitled project';
+  }
+
+  // Every project to show: real docs, plus Main even before its doc
+  // exists (old pins with no projectId count as Main).
+  function allProjects() {
+    const ids = new Set(projectDocs.keys());
+    ids.add(MAIN_PROJECT_ID);
+    const list = Array.from(ids).map((id) => {
+      const pins = pinsByProject.get(id) || [];
+      const data = projectDocs.get(id) || {};
+      const lastActivity = Math.max(
+        pins.length ? timestampMillis(pins[0].createdAt) : 0,
+        data.createdAt ? timestampMillis(data.createdAt) : 0
+      );
+      return { id, name: projectName(id), pins, coverPinId: data.coverPinId || null, lastActivity };
+    });
+    // most recently active first, like Procreate's gallery
+    list.sort((a, b) => b.lastActivity - a.lastActivity);
+    return list;
+  }
+
+  // ---------- render ----------
+  function buildThumb(project) {
+    const thumb = document.createElement('div');
+    thumb.className = 'thumb';
+    const addImg = (parent, src) => {
+      const img = document.createElement('img');
+      img.src = src;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.draggable = false;
+      img.onerror = () => { img.style.visibility = 'hidden'; };
+      parent.appendChild(img);
+    };
+    const withImages = project.pins.filter((p) => p.image);
+    const cover = project.coverPinId && withImages.find((p) => p.id === project.coverPinId);
+    if (cover) {
+      addImg(thumb, cover.image);
+    } else if (withImages.length >= 4) {
+      thumb.classList.add('collage');
+      withImages.slice(0, 4).forEach((p) => addImg(thumb, p.image));
+    } else if (withImages.length) {
+      addImg(thumb, withImages[0].image);
+    } else {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = 'Empty';
+      thumb.appendChild(empty);
+    }
+    return thumb;
+  }
+
+  function render() {
+    if (!projectsLoaded || !pinsLoaded) return;
+    const projects = allProjects();
+    gridEl.innerHTML = '';
+    emptyState.classList.add('hidden');
+
+    for (const project of projects) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.dataset.id = project.id;
+      if (project.id === MAIN_PROJECT_ID) card.classList.add('locked');
+      if (selectedIds.has(project.id)) card.classList.add('selected');
+
+      card.appendChild(buildThumb(project));
+      const check = document.createElement('div');
+      check.className = 'check';
+      check.textContent = '✓';
+      card.appendChild(check);
+
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = project.name;
+      card.appendChild(name);
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const n = project.pins.length;
+      meta.textContent = `${n} pin${n === 1 ? '' : 's'}`;
+      card.appendChild(meta);
+
+      wireCard(card, project);
+      gridEl.appendChild(card);
+    }
+  }
+
+  // ---------- card interactions: tap / long-press / right-click ----------
+  function wireCard(card, project) {
+    let pressTimer = null;
+    let start = null;
+    let longPressed = false;
+
+    card.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      longPressed = false;
+      start = { x: e.clientX, y: e.clientY };
+      clearTimeout(pressTimer);
+      pressTimer = setTimeout(() => {
+        longPressed = true;
+        if (!selecting) openMenu(project);
+      }, 480);
+    });
+    card.addEventListener('pointermove', (e) => {
+      if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) clearTimeout(pressTimer);
+    });
+    const cancelPress = () => { clearTimeout(pressTimer); start = null; };
+    card.addEventListener('pointerup', cancelPress);
+    card.addEventListener('pointercancel', cancelPress);
+    card.addEventListener('pointerleave', cancelPress);
+    card.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (!selecting && !longPressed) openMenu(project);
+    });
+
+    card.addEventListener('click', () => {
+      if (longPressed) { longPressed = false; return; }
+      if (selecting) {
+        if (project.id === MAIN_PROJECT_ID) { toast('The Main board can\u2019t be deleted.'); return; }
+        if (selectedIds.has(project.id)) selectedIds.delete(project.id);
+        else selectedIds.add(project.id);
+        card.classList.toggle('selected', selectedIds.has(project.id));
+        updateSelectUI();
+        return;
+      }
+      window.location.href = `./viewer.html?project=${encodeURIComponent(project.id)}`;
+    });
+  }
+
+  // ---------- card menu ----------
+  let menuProject = null;
+  const menuTitle = document.getElementById('menuTitle');
+  const menuRename = document.getElementById('menuRename');
+  const menuCover = document.getElementById('menuCover');
+  const menuDelete = document.getElementById('menuDelete');
+  const menuMainNote = document.getElementById('menuMainNote');
+
+  function openMenu(project) {
+    menuProject = project;
+    menuTitle.textContent = project.name;
+    // non-admins can only open; editing is admin-only (rules enforce it too)
+    menuRename.classList.toggle('hidden', !isAdmin);
+    menuCover.classList.toggle('hidden', !isAdmin);
+    menuDelete.classList.toggle('hidden', !isAdmin);
+    menuDelete.disabled = project.id === MAIN_PROJECT_ID;
+    menuMainNote.classList.toggle('hidden', !(isAdmin && project.id === MAIN_PROJECT_ID));
+    openSheet(document.getElementById('menuSheet'));
+  }
+  document.getElementById('menuCancel').addEventListener('click', closeSheet);
+  document.getElementById('menuOpen').addEventListener('click', () => {
+    if (menuProject) window.location.href = `./viewer.html?project=${encodeURIComponent(menuProject.id)}`;
+  });
+  menuRename.addEventListener('click', () => openNameSheet(menuProject));
+  menuCover.addEventListener('click', () => openCoverSheet(menuProject));
+  menuDelete.addEventListener('click', async () => {
+    const project = menuProject;
+    closeSheet();
+    if (!project || project.id === MAIN_PROJECT_ID) return;
+    const n = project.pins.length;
+    if (!confirm(`Delete "${project.name}" and its ${n} pin${n === 1 ? '' : 's'}? This can\u2019t be undone.`)) return;
+    try {
+      await deleteProject(project.id);
+      toast(`Deleted "${project.name}".`);
+    } catch (err) {
+      toast('Could not delete: ' + err.message, true);
+    }
+  });
+
+  // ---------- new / rename ----------
+  const nameSheet = document.getElementById('nameSheet');
+  const nameTitle = document.getElementById('nameTitle');
+  const nameInput = document.getElementById('nameInput');
+  const nameSave = document.getElementById('nameSave');
+  let renaming = null; // project being renamed, or null for "new"
+
+  function openNameSheet(project) {
+    renaming = project || null;
+    nameTitle.textContent = renaming ? 'Rename project' : 'New project';
+    nameSave.textContent = renaming ? 'Save' : 'Create';
+    nameInput.value = renaming ? renaming.name : '';
+    openSheet(nameSheet);
+    setTimeout(() => { nameInput.focus(); nameInput.select(); }, 50);
+  }
+  document.getElementById('nameCancel').addEventListener('click', closeSheet);
+  nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameSave.click(); });
+  nameSave.addEventListener('click', async () => {
+    const name = nameInput.value.trim();
+    if (!name) { nameInput.focus(); return; }
+    nameSave.disabled = true;
+    try {
+      if (renaming) {
+        await setDoc(projectRef(renaming.id), { name }, { merge: true });
+        closeSheet();
+        toast('Renamed.');
+      } else {
+        const ref = await addDoc(collection(db, 'projects'), { name, createdAt: serverTimestamp() });
+        window.location.href = `./viewer.html?project=${encodeURIComponent(ref.id)}`;
+      }
+    } catch (err) {
+      toast('Could not save: ' + err.message, true);
+    } finally {
+      nameSave.disabled = false;
+    }
+  });
+  newBtn.addEventListener('click', () => openNameSheet(null));
+
+  // ---------- cover picker ----------
+  const coverGrid = document.getElementById('coverGrid');
+  const coverNote = document.getElementById('coverNote');
+  let coverProject = null;
+
+  function openCoverSheet(project) {
+    coverProject = project;
+    coverGrid.innerHTML = '';
+    const withImages = project.pins.filter((p) => p.image).slice(0, 60);
+    coverNote.textContent = withImages.length ? 'Or pick one pin:' : 'This project has no pins yet.';
+    for (const pin of withImages) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      if (pin.id === project.coverPinId) b.classList.add('current');
+      const img = document.createElement('img');
+      img.src = pin.image;
+      img.alt = '';
+      img.loading = 'lazy';
+      b.appendChild(img);
+      b.addEventListener('click', () => saveCover(pin.id));
+      coverGrid.appendChild(b);
+    }
+    openSheet(document.getElementById('coverSheet'));
+  }
+  async function saveCover(pinId) {
+    if (!coverProject) return;
+    try {
+      await setDoc(projectRef(coverProject.id), { coverPinId: pinId }, { merge: true });
+      closeSheet();
+      toast('Cover updated.');
+    } catch (err) {
+      toast('Could not save cover: ' + err.message, true);
+    }
+  }
+  document.getElementById('coverCollage').addEventListener('click', () => saveCover(null));
+  document.getElementById('coverCancel').addEventListener('click', closeSheet);
+
+  // ---------- select mode ----------
+  function setSelecting(on) {
+    selecting = on;
+    selectedIds.clear();
+    document.body.classList.toggle('selecting', on);
+    document.querySelectorAll('.card.selected').forEach((c) => c.classList.remove('selected'));
+    applyHeaderUI();
+  }
+  function updateSelectUI() {
+    deleteSelectedBtn.disabled = selectedIds.size === 0;
+    deleteSelectedBtn.textContent = selectedIds.size ? `Delete (${selectedIds.size})` : 'Delete';
+  }
+  selectBtn.addEventListener('click', () => setSelecting(true));
+  doneBtn.addEventListener('click', () => setSelecting(false));
+  deleteSelectedBtn.addEventListener('click', async () => {
+    const ids = Array.from(selectedIds).filter((id) => id !== MAIN_PROJECT_ID);
+    if (!ids.length) return;
+    const pinTotal = ids.reduce((sum, id) => sum + (pinsByProject.get(id) || []).length, 0);
+    if (!confirm(`Delete ${ids.length} project${ids.length === 1 ? '' : 's'} and ${pinTotal} pin${pinTotal === 1 ? '' : 's'}? This can\u2019t be undone.`)) return;
+    deleteSelectedBtn.disabled = true;
+    try {
+      for (const id of ids) await deleteProject(id);
+      toast(`Deleted ${ids.length} project${ids.length === 1 ? '' : 's'}.`);
+      setSelecting(false);
+    } catch (err) {
+      toast('Could not delete: ' + err.message, true);
+      updateSelectUI();
+    }
+  });
+
+  function applyHeaderUI() {
+    selectBtn.classList.toggle('hidden', !isAdmin || selecting);
+    importBtn.classList.toggle('hidden', !isAdmin || selecting);
+    newBtn.classList.toggle('hidden', !isAdmin || selecting);
+    deleteSelectedBtn.classList.toggle('hidden', !isAdmin || !selecting);
+    doneBtn.classList.toggle('hidden', !isAdmin || !selecting);
+    updateSelectUI();
+  }
+
+  // ---------- Pinterest import: a board becomes a new project ----------
+  const WORKER_URL = 'https://pin-lobster-proxy.savino2408.workers.dev/';
+  const APP_TOKEN = '7b0a32560990f9ea99ba1a402f6980966fc032d675b294bd';
+  const PINTEREST_CLIENT_ID = '1654587';
+  const PINTEREST_REDIRECT_URI = 'https://vinotoyo24.github.io/CloudPinCanvasApp/cloud-moodboard/oauth-callback.html';
+  const PINTEREST_SCOPES = 'boards:read,pins:read';
+  const MAX_IMPORT_PAGES = 4; // 25/page -> up to 100 pins
+  const importList = document.getElementById('importList');
+
+  async function callPinterestWorker(payload) {
+    const res = await fetch(WORKER_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-App-Token': APP_TOKEN },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Worker returned ${res.status}`);
+    return data;
+  }
+  async function getPinterestAuth() {
+    const snap = await getDoc(doc(db, 'config', 'pinterestAuth'));
+    return snap.exists() ? snap.data() : null;
+  }
+  function startPinterestOAuth() {
+    const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    sessionStorage.setItem('pinterest-oauth-state', state);
+    sessionStorage.setItem('pinterest-oauth-return', './gallery.html?import=1');
+    window.location.href = `https://www.pinterest.com/oauth/?${new URLSearchParams({
+      client_id: PINTEREST_CLIENT_ID,
+      redirect_uri: PINTEREST_REDIRECT_URI,
+      response_type: 'code',
+      scope: PINTEREST_SCOPES,
+      state
+    }).toString()}`;
+  }
+
+  async function openImport() {
+    importBtn.disabled = true;
+    try {
+      const authData = await getPinterestAuth();
+      if (!authData || !authData.accessToken) { startPinterestOAuth(); return; }
+      importList.innerHTML = '<div class="note">Loading your boards…</div>';
+      openSheet(document.getElementById('importSheet'));
+      const data = await callPinterestWorker({ action: 'pinterest_list_boards', access_token: authData.accessToken });
+      renderBoards(data.boards || [], authData.accessToken);
+    } catch (err) {
+      closeSheet();
+      toast(err.message || 'Could not load your Pinterest boards.', true);
+    } finally {
+      importBtn.disabled = false;
+    }
+  }
+
+  function renderBoards(boards, accessToken) {
+    importList.innerHTML = '';
+    if (!boards.length) {
+      importList.innerHTML = '<div class="note">No boards found on this Pinterest account.</div>';
+      return;
+    }
+    for (const board of boards) {
+      const row = document.createElement('div');
+      row.className = 'boardRow';
+      if (board.image) {
+        const img = document.createElement('img');
+        img.src = board.image;
+        img.alt = '';
+        row.appendChild(img);
+      } else {
+        const ph = document.createElement('div');
+        ph.className = 'noimg';
+        row.appendChild(ph);
+      }
+      const info = document.createElement('div');
+      info.className = 'info';
+      const n = document.createElement('div');
+      n.className = 'n';
+      n.textContent = board.name;
+      const c = document.createElement('div');
+      c.className = 'c';
+      c.textContent = `${board.pinCount} pin${board.pinCount === 1 ? '' : 's'}`;
+      info.append(n, c);
+      row.appendChild(info);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Import';
+      btn.addEventListener('click', () => importBoardAsProject(board, accessToken, btn));
+      row.appendChild(btn);
+      importList.appendChild(row);
+    }
+  }
+
+  async function importBoardAsProject(board, accessToken, btn) {
+    if (!confirm(`Create a new project "${board.name}" with up to ${MAX_IMPORT_PAGES * 25} of its pins?`)) return;
+    importList.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    let imported = 0;
+    try {
+      const ref = await addDoc(collection(db, 'projects'), { name: board.name, createdAt: serverTimestamp() });
+      let bookmark = null;
+      let pages = 0;
+      do {
+        pages += 1;
+        btn.textContent = `Page ${pages}…`;
+        const data = await callPinterestWorker({
+          action: 'pinterest_board_pins', access_token: accessToken, board_id: board.id, bookmark
+        });
+        const pins = data.pins || [];
+        for (const p of pins) {
+          if (!p.image) continue;
+          await addDoc(collection(db, 'pins'), {
+            url: p.link || '',
+            title: p.title || board.name,
+            image: p.image,
+            pinterestId: p.id || null,
+            projectId: ref.id,
+            x: Math.round(340 + Math.random() * 900),
+            y: Math.round(60 + Math.random() * 700),
+            width: 260,
+            height: 190,
+            expanded: false,
+            createdAt: serverTimestamp()
+          });
+          imported += 1;
+          btn.textContent = `${imported}…`;
+        }
+        if (!pins.length) break;
+        bookmark = data.bookmark;
+        if (!bookmark) break;
+      } while (pages < MAX_IMPORT_PAGES);
+      closeSheet();
+      toast(`Imported ${imported} pin${imported === 1 ? '' : 's'} into "${board.name}". Open it and tap Sort to tidy them.`);
+    } catch (err) {
+      toast(`Import stopped after ${imported} pins: ${err.message}`, true);
+      importList.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+      btn.textContent = 'Import';
+    }
+  }
+
+  importBtn.addEventListener('click', openImport);
+  document.getElementById('importCancel').addEventListener('click', closeSheet);
+  document.getElementById('importDisconnect').addEventListener('click', async () => {
+    if (!confirm('Disconnect this Pinterest account? To connect a different one, log out of Pinterest in this browser first (or use a private window).')) return;
+    try {
+      await deleteDoc(doc(db, 'config', 'pinterestAuth'));
+      closeSheet();
+      toast('Disconnected from Pinterest.');
+    } catch (err) {
+      toast('Could not disconnect: ' + err.message, true);
+    }
+  });
+
+  // ---------- data ----------
+  emptyState.classList.remove('hidden');
+
+  ready.then(() => {
+    onSnapshot(collection(db, 'projects'), (snap) => {
+      projectDocs = new Map(snap.docs.map((d) => [d.id, d.data()]));
+      projectsLoaded = true;
+      render();
+    }, (err) => {
+      emptyState.textContent = 'Could not load projects: ' + err.message;
+      emptyState.classList.remove('hidden');
+    });
+
+    onSnapshot(collection(db, 'pins'), (snap) => {
+      const groups = new Map();
+      snap.forEach((d) => {
+        const data = d.data();
+        const pid = pinProjectId(data);
+        if (!groups.has(pid)) groups.set(pid, []);
+        groups.get(pid).push({ id: d.id, image: data.image || '', createdAt: data.createdAt || null });
+      });
+      for (const list of groups.values()) {
+        list.sort((a, b) => timestampMillis(b.createdAt) - timestampMillis(a.createdAt));
+      }
+      pinsByProject = groups;
+      pinsLoaded = true;
+      render();
+    }, (err) => {
+      emptyState.textContent = 'Could not load pins: ' + err.message;
+      emptyState.classList.remove('hidden');
+    });
+  }).catch((err) => {
+    emptyState.textContent = 'Could not sign in: ' + err.message;
+  });
+
+  let adminSetupDone = false;
+  onAuthStateChanged(auth, async (user) => {
+    isAdmin = Boolean(user && user.providerData.some((p) => p.providerId === 'password'));
+    if (!isAdmin && selecting) setSelecting(false);
+    applyHeaderUI();
+    if (isAdmin && !adminSetupDone) {
+      adminSetupDone = true;
+      try {
+        await ensureMainProject();
+        const moved = await migrateLegacyPins();
+        if (moved) toast(`Moved ${moved} older pin${moved === 1 ? '' : 's'} into the Main board.`);
+      } catch (err) {
+        console.error('Project setup failed:', err);
+      }
+      // back from Pinterest sign-in that started on this page's Import
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('import') === '1') {
+        history.replaceState({}, document.title, window.location.pathname);
+        if (params.get('pinterestConnected') === '1') openImport();
+      }
+    }
+  });
+</script>
+</body>
+</html>
